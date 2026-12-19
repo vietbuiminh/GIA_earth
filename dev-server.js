@@ -19,11 +19,11 @@ function compressionFilter(req, res) {
 }
 
 /**
- * Adds headers to a response to enable caching.
+ * Adds headers to a response so browsers check for a newer version of a file before reusing their copy.
  */
 function cacheControl() {
     return function(req, res, next) {
-        res.setHeader("Cache-Control", "public, max-age=300");
+        res.setHeader("Cache-Control", "no-cache");
         return next();
     };
 }

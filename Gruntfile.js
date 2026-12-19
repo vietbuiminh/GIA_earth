@@ -18,7 +18,10 @@ module.exports = function(grunt) {
                     require: false,
                     __dirname: false
                 },
-                globalstrict: true
+                esversion: 6,
+                node: true,
+                strict: false,
+                validthis: true
             }
         }
     });

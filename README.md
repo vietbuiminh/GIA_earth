@@ -1,24 +1,19 @@
-earth
-=====
-Modification notes from Viet
-- turning the earth to GIA earth
-- No need wind, wave so I comment out the animate, animatorAgent, and fieldAgen in the `earth.js`
+GIA_earth
+=========
+
+An interactive globe showing the output of glacial isostatic adjustment (GIA) models: relative sea level (RSL) over the
+last 12,000 years, drawn over a relief map of the earth.
+
 <p align=center><img src="public/image.png" style="max-width:500px; width:100%;" alt="image" /></p>
 
-**NOTE: the location of `dev-server.js` has changed from `{repository}/server/` to `{repository}/`**
-
-"earth" is a project to visualize global weather conditions.
-
-A customized instance of "earth" is available at http://earth.nullschool.net.
-
-"earth" is a personal project I've used to learn javascript and browser programming, and is based on the earlier
-[Tokyo Wind Map](https://github.com/cambecc/air) project.  Feedback and contributions are welcome! ...especially
-those that clarify accepted best practices.
+GIA_earth is based on [earth](https://github.com/cambecc/earth) by Cameron Beccario, a visualization of global weather
+conditions available at https://earth.nullschool.net. The weather and ocean layers, the particle animation, and the
+Japanese translation of the original have been removed.
 
 building and launching
 ----------------------
 
-After installing node.js and npm, clone "earth" and install dependencies:
+After installing node.js and npm, clone the repository and install dependencies:
 
     git clone https://github.com/vietbuiminh/GIA_earth
     cd GIA_earth
@@ -32,11 +27,47 @@ Finally, point your browser to:
 
     http://localhost:8080
 
-The server acts as a stand-in for static S3 bucket hosting and so contains almost no server-side logic. It
-serves all files located in the `earth/public` directory. See `public/index.html` and `public/libs/earth/*.js`
-for the main entry points. Data files are located in the `public/data` directory, and there is one sample
-weather layer located at `data/weather/current`.
+The server only serves the static files in `public`, and regenerates the catalog of GIA data on startup.
 
-*For Ubuntu, Mint, and elementary OS, use `nodejs` instead of `node` instead due to a [naming conflict](https://github.com/joyent/node/wiki/Installing-Node.js-via-package-manager#ubuntu-mint-elementary-os).
+code
+----
 
-Please visit [nullschoolearth](https://earth.nullschool.net/#current/wind/surface/level/orthographic=105.86,21.80,1882) for their original work.
+Everything is in `public/libs/earth/1.0.0`:
+
+* `earth.js` - the main entry point. Connects the menu, the globe and the data.
+* `products.js` - the data layers: their files, units, color scales and interpolation.
+* `globes.js` - the map projections.
+* `relief.js` - the relief image underneath the data.
+* `micro.js` - utilities, and the configuration stored in the URL.
+
+Unit tests run in the browser: `/test/micro-test.html` and `/test/products-test.html`.
+
+data
+----
+
+Each time slice is a file `public/data/gia/gia-{years}ya.json`, where `{years}` is the number of years before present.
+To add one, put it in that directory and restart the server to update `catalog.json`. The format is a JSON version of
+GRIB, holding one record:
+
+    [{
+      "header": {
+        "centerName": "GI36 Ice History with VM2",  // shown in the menu as the source
+        "nx": 1024, "ny": 512,                      // number of points west to east, and north to south
+        "lo1": 0.3515625, "la1": 89.73,             // location of the first point
+        "dx": 0.3516, "dy": 0.3512                  // degrees between points
+      },
+      "data": [-44.84, -44.83, ...]                 // relative sea level in meters, row by row from the north
+    }]
+
+links
+-----
+
+The URL describes what is on the screen, so it can be bookmarked and shared:
+
+    #10000/gia/orthographic=-85.00,55.00,400
+     |     |   |            `- longitude, latitude and scale at the center of the view
+     |     |   `- projection
+     |     `- layer: gia or topo
+     `- years ago
+
+Add `/overlay=off` to show only the relief, or `/grid=on` to show the points of the model grid.

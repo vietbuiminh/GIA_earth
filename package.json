@@ -1,24 +1,22 @@
 {
-    "name": "earth",
-    "description": "Earth",
+    "name": "gia-earth",
+    "description": "Glacial isostatic adjustment (GIA) model output on an interactive globe",
     "version": "0.0.1",
     "private": true,
     "author": {
         "name": "Cameron Beccario",
         "email": "cambecc@nullschool.net"
     },
-    "homepage": "https://github.com/cambecc/earth",
+    "homepage": "https://github.com/vietbuiminh/GIA_earth",
     "repository": {
         "type": "git",
-        "url": "git://github.com/cambecc/earth.git"
+        "url": "git://github.com/vietbuiminh/GIA_earth.git"
     },
     "engine": "node >= 0.10.21",
     "dependencies": {
         "compression": "^1.8.1",
         "express": "^5.1.0",
-        "mkdirp": "0.3.5",
         "morgan": "^1.10.1",
-        "swig": "1.2.2",
         "topojson-simplify": "^3.0.3",
         "when": "2.6.0"
     },

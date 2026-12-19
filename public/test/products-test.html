@@ -12,78 +12,84 @@
     <script src="../libs/d3/3.3.10/d3.js"></script>
     <script src="../libs/when/2.6.0/when.js"></script>
     <script src="../libs/earth/1.0.0/micro.js"></script>
-    <script src="../libs/earth/1.0.0/grids.js"></script>
     <script src="../libs/earth/1.0.0/products.js"></script>
 
     <script>
 
-        var log = µ.log();
-        var projections = d3.set(["orthographic", "winkel3"]);
-        var overlays = d3.set(["wind", "temp"]);
+        var catalog = products.buildCatalog([
+            "gia-1000ya.json", "gia-0ya.json", "gia-500ya.json", "readme.txt", "gia-2000ya.json", "gia-1500ya.json"
+        ]);
 
-        asyncTest("productsFor", 1, function() {
-            var cfg = µ.buildConfiguration(projections, overlays)
-                .set(µ.parse("current/ocean/surface/currents", projections, overlays));
+        function close(actual, expected) {
+            ok(Math.abs(actual - expected) < 1e-9, actual + " should be " + expected);
+        }
 
-            var x = products.productsFor(cfg.attributes)[0];
-
-            when(x).then(function(x) {
-                ok(true);
-                start();
-            }).otherwise(µ.log().error);
-
+        test("buildCatalog", function() {
+            deepEqual(_.pluck(catalog, "yearsAgo"), [0, 500, 1000, 1500, 2000]);
+            equal(catalog[1].file, "gia-500ya.json");
         });
 
-//        test("configuration-path-roundtrips", function() {
-//            var config = µ.buildConfiguration(projections, overlays);
-//            var paths = grids.paths(config);
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", orientation: "1"
-//            });
-//            equal(config.toHash(), "current/a/b/c/x=1");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//
-//            config.set({
-//                date: "2013/11/20", hour: "0800", param: "a", surface: "b", level: "c", projection: "x", orientation: ""
-//            });
-//            equal(config.toHash(), "2013/11/20/0800Z/a/b/c/x");
-//            equal(paths.primary(), "/data/weather/2013/11/20/0800-a-b-c-gfs-1.0.json");
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", overlayType: "off"
-//            });
-//            equal(config.toHash(), "current/a/b/c/overlay=off/x");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//            equal(paths.overlay(), null);
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", overlayType: "temp"
-//            });
-//            equal(config.toHash(), "current/a/b/c/overlay=temp/x");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//            equal(paths.overlay(), "/data/weather/current/current-temp-b-c-gfs-1.0.json");
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", overlayType: "default"
-//            });
-//            equal(config.toHash(), "current/a/b/c/x");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//            equal(paths.overlay(), "/data/weather/current/current-wind-b-c-gfs-1.0.json");
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", overlayType: "foo"
-//            });
-//            equal(config.toHash(), "current/a/b/c/overlay=foo/x");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//            equal(paths.overlay(), "/data/weather/current/current-foo-gfs-1.0.json");
-//
-//            config.set({
-//                date: "current", hour: "", param: "a", surface: "b", level: "c", projection: "x", overlayType: null, showGridPoints: true
-//            });
-//            equal(config.toHash(), "current/a/b/c/x/grid=on");
-//            equal(paths.primary(), "/data/weather/current/current-a-b-c-gfs-1.0.json");
-//        });
+        test("nearestSlice", function() {
+            equal(products.nearestSlice(catalog, 0).yearsAgo, 0);
+            equal(products.nearestSlice(catalog, 1100).yearsAgo, 1000);
+            equal(products.nearestSlice(catalog, 99999).yearsAgo, 2000);
+        });
+
+        test("stepSlice", function() {
+            equal(products.stepSlice(catalog, 500, +1), 1000);
+            equal(products.stepSlice(catalog, 500, -1), 0);
+            equal(products.stepSlice(catalog, 0, -1), 0);
+            equal(products.stepSlice(catalog, 2000, +1), 2000);
+            equal(products.stepSlice(catalog, 500, +1, 1000), 1500);
+            equal(products.stepSlice(catalog, 1500, +1, 1000), 2000);
+            equal(products.stepSlice(catalog, 500, -1, 1000), 0);
+        });
+
+        // A global 4x3 grid, whose rows sit at 60N, 0N and 60S:
+        var grid = products.buildGrid({
+            header: {centerName: "x", nx: 4, ny: 3, lo1: 0, la1: 60, dx: 90.01, dy: 60},
+            data: [
+                0, 10, 20, 30,
+                40, 50, 60, 70,
+                80, null, 100, 110
+            ]
+        });
+
+        test("interpolate", function() {
+            close(grid.interpolate(0, 60), 0);
+            close(grid.interpolate(45, 60), 5);
+            close(grid.interpolate(0, 30), 20);
+            close(grid.interpolate(45, 30), 25);
+            close(grid.interpolate(-90, 0), 70);
+        });
+
+        test("interpolate-wraps-around", function() {
+            close(grid.interpolate(-45, 0), 55);       // between the last column (70) and the first (40)
+            close(grid.interpolate(315, 0), 55);
+            close(grid.interpolate(-180, 60), grid.interpolate(180, 60));
+        });
+
+        test("interpolate-covers-poles", function() {
+            close(grid.interpolate(90, 90), 10);       // less than one cell beyond the first row
+            close(grid.interpolate(180, -90), 100);
+        });
+
+        test("interpolate-missing-values", function() {
+            equal(grid.interpolate(90, -45), null);
+            equal(grid.interpolate(45, -30), null);
+        });
+
+        asyncTest("load", 6, function() {
+            products.load("gia", 10100).then(function(grid) {
+                equal(grid.layer, "gia");
+                equal(grid.yearsAgo, 10000);  // the closest available
+                equal(grid.source, "GI36 Ice History with VM2");
+                ok(grid.interpolate(-85, 60) > 100, "Hudson Bay: sea level stood far above present");
+                ok(grid.interpolate(-160, 0) < -10, "central Pacific: sea level stood below present");
+                ok(µ.isValue(grid.interpolate(0, 90)));
+                start();
+            }).otherwise(µ.log().error);
+        });
 
     </script>
 </head>

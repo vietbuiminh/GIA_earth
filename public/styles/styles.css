@@ -7,11 +7,6 @@
     src: url("/styles/mplus-2p-light-sub.ttf?v6");
 }
 
-@font-face {
-    font-family: monosocialiconsfont-sub;
-    src: url("/styles/monosocialiconsfont-sub.ttf?v1");
-}
-
 /**************************************************************************************************
  * Styling Reset
  **************************************************************************************************/
@@ -53,7 +48,7 @@ a:hover, a:focus, .no-touch .text-button:hover, .no-touch .text-button:focus, .t
     -webkit-transition: color 125ms ease-in;
 }
 
-p.invisible, span.invisible, #sponsor.invisible {
+p.invisible, span.invisible {
     display: none;
 }
 
@@ -77,30 +72,11 @@ body {
     cursor: default;
 }
 
-#map, #animation, #overlay, #foreground, #relief-canvas{
+#map, #relief, #overlay, #foreground {
     position: absolute;
     top: 0;
     left: 0;
     will-change: transform;
-}
-
-#sponsor {
-    position: absolute;
-    text-align: right;
-    bottom: 3%;
-    right: 2%;
-    background-color: rgba(0, 0, 5, 0.6);
-    border-radius: 0.5rem/0.5rem;
-    padding: 0.5rem 1rem 0.5rem 1rem;
-    font-size: 1.0rem;
-}
-
-#sponsor:hover #sponsor-hide {
-    display: inline;
-}
-
-#sponsor a {
-    text-decoration: none;
 }
 
 #details {
@@ -137,50 +113,98 @@ body {
     padding: 0.5rem 1rem 0.5rem 1rem;
     opacity: 1;
     max-height: 34rem;
-    transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease;
-    -webkit-transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease;
+    transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease, visibility 250ms;
+    -webkit-transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease, visibility 250ms;
 }
 
 #menu.invisible {
     margin-top: 0;
     padding: 0 1rem 0 1rem;
     opacity: 0;
+    visibility: hidden;  /* keep keyboard focus out of the closed menu */
     max-height: 0;
-    transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease;
-    -webkit-transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease;
+    transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease, visibility 250ms;
+    -webkit-transition: opacity 250ms ease, max-height 250ms ease, margin-top 250ms ease, visibility 250ms;
 }
 
 #progress {
     padding-left: 1rem;
 }
 
-#nav-now {
+#option-show-grid {
+    padding-left: 1rem;
     padding-right: 1rem;
 }
 
-#nav-backward, #nav-backward-more, #nav-forward, #nav-forward-more, #option-show-grid {
-    padding-left: 1rem;
+#data-time.pending {
+    color: #888888;
+}
+
+#time-control {
+    display: flex;
+    align-items: center;
+}
+
+#nav-backward {
     padding-right: 1rem;
+}
+
+#nav-forward {
+    padding-left: 1rem;
+}
+
+#time-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    flex: 1;
+    min-width: 0;
+    height: 2rem;  /* taller than it looks, to be easy to grab on touch screens */
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+/* Browsers ignore a rule having any selector they do not recognize, so these cannot be combined. */
+#time-slider::-webkit-slider-runnable-track {
+    height: 2px;
+    background: #888888;
+}
+
+#time-slider::-moz-range-track {
+    height: 2px;
+    background: #888888;
+}
+
+#time-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 1.25rem;
+    height: 1.25rem;
+    margin-top: calc(1px - 0.625rem);  /* center on the track */
+    border-radius: 50%;
+    background: #e2b42e;
+}
+
+#time-slider::-moz-range-thumb {
+    width: 1.25rem;
+    height: 1.25rem;
+    border: 0;
+    border-radius: 50%;
+    background: #e2b42e;
+}
+
+#time-slider:focus-visible {
+    outline: 1px solid #ffffff;
+    outline-offset: 2px;
+}
+
+#time-slider:disabled {
+    opacity: 0.4;
+    cursor: default;
 }
 
 #show-location {
     padding-left: 0.25rem;
     padding-right: 0.25rem;
-}
-
-#lang {
-    font-size: 1.25rem;
-    float: right;
-    padding-top: 0.5rem;
-}
-
-.social-icon {
-    font-size: 2.25rem;
-    font-family: monosocialiconsfont-sub,sans-serif;
-    padding-left: 0.25rem;
-    text-decoration: none;
-    position: relative;
-    top: 0.1rem;
 }
 
 .internal-link {

@@ -1,5 +1,5 @@
 /**
- * earth - a project to visualize global air data.
+ * earth - draws glacial isostatic adjustment (GIA) model output over an interactive globe.
  *
  * Copyright (c) 2014 Cameron Beccario
  * The MIT License - http://opensource.org/licenses/MIT
@@ -9,25 +9,16 @@
 (function() {
     "use strict";
 
-    var SECOND = 1000;
-    var MINUTE = 60 * SECOND;
-    var HOUR = 60 * MINUTE;
     var MAX_TASK_TIME = 100;                  // amount of time before a task yields control (millis)
     var MIN_SLEEP_TIME = 25;                  // amount of time a task waits before resuming (millis)
     var MIN_MOVE = 4;                         // slack before a drag operation beings (pixels)
     var MOVE_END_WAIT = 1000;                 // time to wait for a move operation to be considered done (millis)
 
     var OVERLAY_ALPHA = Math.floor(0.4*255);  // overlay transparency (on scale [0, 255])
-    var INTENSITY_SCALE_STEP = 10;            // step size of particle intensity color scale
-    var MAX_PARTICLE_AGE = 100;               // max number of frames a particle is drawn before regeneration
-    var PARTICLE_LINE_WIDTH = 1.0;            // line width of a drawn particle
-    var PARTICLE_MULTIPLIER = 7;              // particle count scalar (completely arbitrary--this values looks nice)
-    var PARTICLE_REDUCTION = 0.75;            // reduce particle count to this much of normal for mobile devices
-    var FRAME_RATE = 40;                      // desired milliseconds per frame
+    var SELECT_TIME_WAIT = 250;               // time to wait for the time slider to settle before loading data (millis)
+    var MAX_DRAFT_SAMPLES = 60000;            // number of points to sample per frame while the globe is moving
+    var MAX_DRAFT_RESOLUTION = 0.5;           // samples per pixel, along each axis, while the globe is moving
 
-    var NULL_WIND_VECTOR = [NaN, NaN, null];  // singleton for undefined location outside the vector field [u, v, mag]
-    var HOLE_VECTOR = [NaN, NaN, null];       // singleton that signifies a hole in the vector field
-    var TRANSPARENT_BLACK = [0, 0, 0, 0];     // singleton 0 rgba
     var REMAINING = "▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫▫";   // glyphs for remaining progress bar
     var COMPLETED = "▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪";   // glyphs for completed progress bar
 
@@ -73,15 +64,13 @@
     // Construct the page's main internal components:
 
     var configuration =
-        µ.buildConfiguration(globes, products.overlayTypes);  // holds the page's current configuration settings
-    var inputController = buildInputController();             // interprets drag/zoom operations
+        µ.buildConfiguration(globes, products.layers);  // holds the page's current configuration settings
+    var inputController = buildInputController();       // interprets drag/zoom operations
     var meshAgent = newAgent();      // map data for the earth
     var globeAgent = newAgent();     // the model of the globe
-    var gridAgent = newAgent();      // the grid of weather data
+    var gridAgent = newAgent();      // the grid of GIA data
     var rendererAgent = newAgent();  // the globe SVG renderer
-    var fieldAgent = newAgent();     // the interpolated wind vector field
-    var animatorAgent = newAgent();  // the wind animator
-    var overlayAgent = newAgent();   // color overlay over the animation
+    var samplesAgent = newAgent();   // the geographic location of every pixel in the view
 
     /**
      * The input controller is an object that translates move operations (drag and/or zoom) into mutations of the
@@ -175,7 +164,10 @@
                         configuration.save({orientation: globe.orientation()});  // triggers reorientation
                     }
                     dispatch.trigger("click", globe.projection(coord), coord);
-                }, log.error);
+                }, function(err) {
+                    log.error(err);
+                    report.error("Position unavailable");
+                });
             }
         });
 
@@ -242,51 +234,71 @@
         return when(builder(view));
     }
 
-    // Some hacky stuff to ensure only one download can be in progress at a time.
     var downloadsInProgress = 0;
 
-    function buildGrids() {
+    /**
+     * @returns {Object} a promise for the grid of data described by the current configuration.
+     */
+    function buildGrid() {
         report.status("Downloading...");
-        log.time("build grids");
-        // UNDONE: upon failure to load a product, the unloaded product should still be stored in the agent.
-        //         this allows us to use the product for navigation and other state.
-        var cancel = this.cancel;
+        log.time("build grid");
         downloadsInProgress++;
-        var loaded = when.map(products.productsFor(configuration.attributes), function(product) {
-            return product.load(cancel);
-        });
-        return when.all(loaded).then(function(products) {
-            log.time("build grids");
-            return {primaryGrid: products[0], overlayGrid: products[1] || products[0]};
-        }).ensure(function() {
+        return products.load(configuration.get("layer"), configuration.get("yearsAgo")).ensure(function() {
             downloadsInProgress--;
+            log.timeEnd("build grid");
         });
     }
 
+    // The time chosen by the user but not yet applied to the configuration, or null if there is none.
+    var selectedYearsAgo = null;
+
     /**
-     * Modifies the configuration to navigate to the chronologically next or previous data layer.
+     * Choose a time to show. The menu responds at once, but because each time slice is a large download, the data is
+     * loaded only after the user has settled on a choice.
      */
-    function navigate(step) {
-        if (downloadsInProgress > 0) {
-            log.debug("Download in progress--ignoring nav request.");
-            return;
+    function selectTime(yearsAgo) {
+        selectedYearsAgo = yearsAgo;
+        showTime(yearsAgo);
+        applySelectedTime();
+    }
+
+    var applySelectedTime = _.debounce(function() {
+        var yearsAgo = selectedYearsAgo;
+        selectedYearsAgo = null;
+        configuration.save({yearsAgo: yearsAgo});
+    }, SELECT_TIME_WAIT);
+
+    /**
+     * Sets up the time slider and the buttons next to it. Positions on the slider are negative years ago, so time runs
+     * from the past on the left to the present on the right.
+     *
+     * @param {Array} catalog the available time slices, sorted youngest to oldest.
+     */
+    function initTimeControl(catalog) {
+        var slider = d3.select("#time-slider");
+
+        function step(direction, span) {
+            if (configuration.get("layer") !== "gia") return;  // other layers do not vary with time
+            var from = selectedYearsAgo !== null ? selectedYearsAgo : configuration.get("yearsAgo");
+            selectTime(products.stepSlice(catalog, from, direction, span));
         }
-        var currentParam = configuration.get("param");
-        var grids = gridAgent.value();
-        
-        if (currentParam === "gia" && grids && grids.primaryGrid) {
-            // GIA navigation returns years ago as string
-            var next = grids.primaryGrid.navigate(step);
-            if (next) {
-                configuration.save({date: next});
+
+        slider.attr("min", -_.last(catalog).yearsAgo).attr("max", -_.first(catalog).yearsAgo);
+        slider.on("input", function() {
+            selectTime(products.nearestSlice(catalog, -this.value).yearsAgo);
+        });
+        slider.on("keydown", function() {
+            // Slices are not evenly spaced, so step through them rather than by a fixed number of years.
+            var steps = {
+                ArrowLeft: [+1], ArrowDown: [+1], ArrowRight: [-1], ArrowUp: [-1], PageDown: [+1, 1000], PageUp: [-1, 1000]
+            };
+            if (_.has(steps, d3.event.key)) {
+                d3.event.preventDefault();
+                step.apply(null, steps[d3.event.key]);
             }
-        } else if (grids && grids.primaryGrid) {
-            // For other data types, use existing navigation
-            var next = grids.primaryGrid.navigate(step);
-            if (next) {
-                configuration.save(µ.dateToConfig(next));
-            }
-        }
+        });
+        d3.select("#nav-backward").on("click", function() { step(+1); });
+        d3.select("#nav-forward").on("click", function() { step(-1); });
     }
 
     function buildRenderer(mesh, globe) {
@@ -303,510 +315,251 @@
         rendererAgent._previous = dispatch;
 
         // First clear map and foreground svg contents.
-        // µ.removeChildren(d3.select("#background").node());
         µ.removeChildren(d3.select("#map").node());
         µ.removeChildren(d3.select("#foreground").node());
+        // Create new map svg elements.
+        globe.defineMap(d3.select("#map"), d3.select("#foreground"));
 
-        // Relief overlay now encapsulated in globe object
-
-            // Create new map svg elements.
-        globe.defineMap(d3.select("#map"), d3.select("#foreground"), view);
-        globe.initReliefCanvas(view);
-            
-        // Relief canvas is now globe.reliefCanvas
-
-        // Relief image loading now globe.loadReliefImages
-
-        // Relief drawing now globe.drawRelief
-
-        
         var path = d3.geo.path().projection(globe.projection).pointRadius(7);
         var coastline = d3.select(".coastline");
         var lakes = d3.select(".lakes");
-        // Ensure a dedicated group for the relief layer exists as the first child of #map
-        // var reliefLayer = d3.select("#map").select(".relief-layer");
-        // if (reliefLayer.empty()) {
-        //     reliefLayer = d3.select("#map").insert("g", ":first-child").attr("class", "relief-layer");
-        // }
         d3.selectAll("path").attr("d", path);  // do an initial draw -- fixes issue with safari
 
-        function drawLocationMark(point, coord) {
-            // show the location on the map if defined
-            // if (fieldAgent.value() && !fieldAgent.value().isInsideBoundary(point[0], point[1])) {
-            //     // UNDONE: Sometimes this is invoked on an old, released field, because new one has not been
-            //     //         built yet, causing the mark to not get drawn.
-            //     return;  // outside the field boundary, so ignore.
-            // }
-            if (coord && _.isFinite(coord[0]) && _.isFinite(coord[1])) {
+        function drawLocationMark() {
+            if (activeLocation) {
                 var mark = d3.select(".location-mark");
                 if (!mark.node()) {
                     mark = d3.select("#foreground").append("path").attr("class", "location-mark");
                 }
-                mark.datum({type: "Point", coordinates: coord}).attr("d", path);
+                mark.datum({type: "Point", coordinates: activeLocation}).attr("d", path);
             }
         }
 
-        // Draw the location mark if one is currently visible.
-        // if (activeLocation.point && activeLocation.coord) {
-        //     drawLocationMark(activeLocation.point, activeLocation.coord);
-        // }
+        // Redraw the lines and the colors together so they stay aligned, at most once per animation frame. This
+        // helps with slow devices that would get overwhelmed by too many redraw events.
+        var pendingFrame = null;
 
-        // Throttled draw method helps with slow devices that would get overwhelmed by too many redraw events.
-        var REDRAW_WAIT = 5;  // milliseconds
-        var doDraw_throttled = _.throttle(doDraw, REDRAW_WAIT, {leading: false});
-
-        // Relief redraw timer logic (use globe.useReliefLo and globe.drawRelief)
-        var reliefRedrawTimer = null;
-        var reliefRedrawPending = false;
-        var RELIEF_FRAME_MS = 60; // ~16 FPS
-        function redrawRelief_throttled() {
-            if (reliefRedrawTimer) {
-                reliefRedrawPending = true;
-                return;
-            }
-            globe.useReliefLo = true;
-            globe.drawRelief(view, globe.projection);
-            reliefRedrawTimer = setTimeout(function() {
-                reliefRedrawTimer = null;
-                if (reliefRedrawPending) {
-                    reliefRedrawPending = false;
-                    redrawRelief_throttled();
-                }
-            }, RELIEF_FRAME_MS);
-        }
-
-        function doDraw() {
+        function drawFrame() {
+            pendingFrame = null;
             d3.selectAll("path").attr("d", path);
-            globe.drawRelief(view, globe.projection);
-            rendererAgent.trigger("redraw");
-            doDraw_throttled = _.throttle(doDraw, REDRAW_WAIT, {leading: false});
+            showSamples(draftSamples(globe));
+        }
+
+        function cancelFrame() {
+            window.cancelAnimationFrame(pendingFrame);
+            pendingFrame = null;
         }
 
         // Attach to map rendering events on input controller.
-        var isDragging = false;
         dispatch.listenTo(
             inputController, {
                 moveStart: function() {
                     coastline.datum(mesh.coastLo);
                     lakes.datum(mesh.lakesLo);
                     rendererAgent.trigger("start");
-                    globe.useReliefLo = true;
                 },
                 move: function() {
-                    globe.useReliefLo = true;
-                    // overlayAgent.trigger("render"); // trigger update event for overlayAgent
-                    // rendererAgent.trigger("redraw");
-                    // rendererAgent.trigger("update");
-                    doDraw_throttled();
-                    redrawRelief_throttled();
+                    pendingFrame = pendingFrame || window.requestAnimationFrame(drawFrame);
                 },
                 moveEnd: function() {
+                    cancelFrame();
                     coastline.datum(mesh.coastHi);
                     lakes.datum(mesh.lakesHi);
-                    globe.useReliefLo = false;
-                    doDraw();
-                    d3.selectAll("path").attr("d", path);
+                    drawLocationMark();
+                    drawFrame();
                     rendererAgent.trigger("render");
-                },
-                click: drawLocationMark
+                }
             });
-        // var contours = d3.select(".contours");
-        // if (!contours.node()) {
-        //     contours = d3.select("#map").append("path").attr("class", "contours");
-        // }
-        // contours.datum(mesh.contourLo).attr("d", path);
+        dispatch.listenTo(rendererAgent, "mark", drawLocationMark);
+
         // Finally, inject the globe model into the input controller. Do it on the next event turn to ensure
         // renderer is fully set up before events start flowing.
         when(true).then(function() {
             inputController.globe(globe);
-        });
-        // updateReliefFastCanvas();
-        globe.loadReliefImages(function() {
-            doDraw();
         });
 
         log.timeEnd("rendering map");
         return "ready";
     }
 
-    function createMask(globe) {
-        if (!globe) return null;
+    /**
+     * Prepares to determine the geographic location of points on the screen. All colors drawn on the globe are
+     * derived from these samples, so the projection need be evaluated only once no matter how many layers are
+     * drawn, and need not be evaluated again when only the data changes.
+     *
+     * @param globe the globe to sample.
+     * @param {Number} resolution samples per pixel along each axis: 1 samples every pixel, 0.5 every other pixel.
+     * @returns {Object} {width:, height:, resolution:, coords:, y:, yMax:, sampleRow:} where coords is an array with
+     *          layout [λ, φ, λ, φ, ...]. Points outside the globe are NaN.
+     */
+    function newSamples(globe, resolution) {
+        var width = Math.ceil(view.width * resolution), height = Math.ceil(view.height * resolution);
 
-        log.time("render mask");
+        // Draw the outline of the globe on a detached canvas to learn which points are inside it.
+        var canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        var g = canvas.getContext("2d", {willReadFrequently: true});
+        g.scale(resolution, resolution);
+        globe.defineMask(g);
+        g.fillStyle = "rgba(0, 0, 0, 1)";
+        g.fill();
+        var mask = g.getImageData(0, 0, width, height).data;  // layout: [r, g, b, a, r, g, b, a, ...]
 
-        // Create a detached canvas, ask the model to define the mask polygon, then fill with an opaque color.
-        var width = view.width, height = view.height;
-        var canvas = d3.select(document.createElement("canvas")).attr("width", width).attr("height", height).node();
-        var context = globe.defineMask(canvas.getContext("2d"));
-        context.fillStyle = "rgba(0, 0, 0, 1)";
-        context.fill();
-        // d3.select("#display").node().appendChild(canvas);  // make mask visible for debugging
-
-        var imageData = context.getImageData(0, 0, width, height);
-        var data = imageData.data;  // layout: [r, g, b, a, r, g, b, a, ...]
-        log.timeEnd("render mask");
-        return {
-            imageData: imageData,
-            isVisible: function(x, y) {
-                var i = (y * width + x) * 4;
-                return data[i + 3] > 0;  // non-zero alpha means pixel is visible
-            },
-            set: function(x, y, rgba) {
-                var i = (y * width + x) * 4;
-                data[i    ] = rgba[0];
-                data[i + 1] = rgba[1];
-                data[i + 2] = rgba[2];
-                data[i + 3] = rgba[3];
-                return this;
-            }
-        };
-    }
-
-    function createField(columns, bounds, mask) {
-
-        /**
-         * @returns {Array} wind vector [u, v, magnitude] at the point (x, y), or [NaN, NaN, null] if wind
-         *          is undefined at that point.
-         */
-        function field(x, y) {
-            var column = columns[Math.round(x)];
-            return column && column[Math.round(y)] || NULL_WIND_VECTOR;
+        var coords = new Float32Array(width * height * 2);
+        for (var i = 0; i < coords.length; i++) {
+            coords[i] = NaN;
         }
 
-        /**
-         * @returns {boolean} true if the field is valid at the point (x, y)
-         */
-        field.isDefined = function(x, y) {
-            return field(x, y)[2] !== null;
+        var projection = globe.projection, bounds = globe.bounds(view), point = [];
+        var xMin = Math.floor(bounds.x * resolution), xMax = Math.min(Math.ceil(bounds.xMax * resolution), width - 1);
+
+        return {
+            width: width,
+            height: height,
+            resolution: resolution,
+            coords: coords,
+            y: Math.floor(bounds.y * resolution),
+            yMax: Math.min(Math.ceil(bounds.yMax * resolution), height - 1),
+            sampleRow: function(y) {
+                for (var x = xMin; x <= xMax; x++) {
+                    var i = y * width + x;
+                    if (mask[i * 4 + 3] > 0) {  // non-zero alpha means point is inside the globe
+                        point[0] = (x + 0.5) / resolution - 0.5;
+                        point[1] = (y + 0.5) / resolution - 0.5;
+                        var coord = projection.invert(point);
+                        if (coord) {
+                            coords[i * 2] = coord[0];
+                            coords[i * 2 + 1] = coord[1];
+                        }
+                    }
+                }
+            }
         };
-
-        /**
-         * @returns {boolean} true if the point (x, y) lies inside the outer boundary of the vector field, even if
-         *          the vector field has a hole (is undefined) at that point, such as at an island in a field of
-         *          ocean currents.
-         */
-        field.isInsideBoundary = function(x, y) {
-            return field(x, y) !== NULL_WIND_VECTOR;
-        };
-
-        // Frees the massive "columns" array for GC. Without this, the array is leaked (in Chrome) each time a new
-        // field is interpolated because the field closure's context is leaked, for reasons that defy explanation.
-        field.release = function() {
-            columns = [];
-        };
-
-        field.randomize = function(o) {  // UNDONE: this method is terrible
-            var x, y;
-            var safetyNet = 0;
-            do {
-                x = Math.round(_.random(bounds.x, bounds.xMax));
-                y = Math.round(_.random(bounds.y, bounds.yMax));
-            } while (!field.isDefined(x, y) && safetyNet++ < 30);
-            o.x = x;
-            o.y = y;
-            return o;
-        };
-
-        field.overlay = mask.imageData;
-
-        return field;
     }
 
     /**
-     * Calculate distortion of the wind vector caused by the shape of the projection at point (x, y). The wind
-     * vector is modified in place and returned by this function.
+     * @returns {Object} coarse samples of the globe, produced quickly enough to keep up with a moving globe.
      */
-    function distort(projection, λ, φ, x, y, scale, wind) {
-        var u = wind[0] * scale;
-        var v = wind[1] * scale;
-        var d = µ.distortion(projection, λ, φ, x, y);
-
-        // console.log("u: " + u);
-        // console.log("v: " + v);
-        // console.log("d: " + d);
-        // console.log(d[0] * u + d[2] * v);
-        // console.log(d[1] * u + d[3] * v);
-
-        // Scale distortion vectors by u and v, then add.
-        wind[0] = d[0] * u + d[2] * v;
-        wind[1] = d[1] * u + d[3] * v;
-        return wind;
+    function draftSamples(globe) {
+        var resolution = Math.sqrt(MAX_DRAFT_SAMPLES / (view.width * view.height));
+        var samples = newSamples(globe, Math.min(resolution, MAX_DRAFT_RESOLUTION));
+        for (var y = samples.y; y <= samples.yMax; y++) {
+            samples.sampleRow(y);
+        }
+        return samples;
     }
 
-    // function interpolatePoint(globe, grids) {
-    //     if (!globe || !grids) return null;
+    /**
+     * @returns {Object} a promise for samples of the globe at every pixel.
+     */
+    function sampleGlobe(globe) {
+        if (!globe) return null;
 
-    //     var mask = createMask(globe);
-    //     var primaryGrid = grids.primaryGrid;
-    //     var overlayGrid = grids.overlayGrid;
-
-    //     log.time("interpolating point");
-    //     var d = when.defer(), cancel = this.cancel;
-    //     // point: [x, y] pixel coordinates on the screen
-
-    //     var projection = globe.projection;
-    //     var bounds = globe.bounds(view);
-
-    //     var columns = [];
-    //     var point = [];
-    //     var x = bounds.x;
-    //     var interpolate = primaryGrid.interpolate;
-    //     var overlayInterpolate = overlayGrid.interpolate;
-    //     var scale = overlayGrid.scale;
-
-    //     function interpolateColumn(x) {
-    //         var column = [];
-    //         for (var y = bounds.y; y <= bounds.yMax; y += 2) {
-    //             if (mask.isVisible(x, y)) {
-    //                 point[0] = x; point[1] = y;
-    //                 var coord = projection.invert(point);
-    //                 var color = TRANSPARENT_BLACK;
-    //                 var gia = null;
-    //                 if (coord) {
-    //                     var λ = coord[0], φ = coord[1];
-    //                     if (isFinite(λ)) {
-    //                         gia = interpolate(λ, φ);
-    //                         var scalar = null;
-    //                         if (gia) {
-    //                             gia = distort(projection, λ, φ, x, y, velocityScale, gia);
-    //                             scalar = gia[2];
-    //                         }
-    //                         if (hasDistinctOverlay) {
-    //                             scalar = overlayInterpolate(λ, φ);
-    //                         }
-    //                         if (µ.isValue(scalar)) {
-    //                             color = scale.gradient(scalar, OVERLAY_ALPHA);
-    //                         }
-    //                     }
-    //                 }
-    //                 column[y+1] = column[y] = gia || HOLE_VECTOR;
-    //                 mask.set(x, y, color).set(x+1, y, color).set(x, y+1, color).set(x+1, y+1, color);
-    //             }
-    //         }
-    //         columns[x+1] = columns[x] = column;
-    //     }
-    //     report.status("");
-
-    //     (function batchInterpolate() {
-    //         try {
-    //             if (!cancel.requested) {
-    //                 var start = Date.now();
-    //                 while (x < bounds.xMax) {
-    //                     interpolateColumn(x);
-    //                     x += 2;
-    //                     if ((Date.now() - start) > MAX_TASK_TIME) {
-    //                         // Interpolation is taking too long. Schedule the next batch for later and yield.
-    //                         report.progress((x - bounds.x) / (bounds.xMax - bounds.x));
-    //                         setTimeout(batchInterpolate, MIN_SLEEP_TIME);
-    //                         return;
-    //                     }
-    //                 }
-    //             }
-    //             d.resolve(createField(columns, bounds, mask));
-    //         }
-    //         catch (e) {
-    //             d.reject(e);
-    //         }
-    //         report.progress(1);  // 100% complete
-    //         log.timeEnd("interpolating point");
-    //     })();
-
-    //     return d.promise;
-
-    // }
-
-    function interpolateField(globe, grids) {
-        if (!globe || !grids) return null;
-
-        var mask = createMask(globe);
-        var primaryGrid = grids.primaryGrid;
-        var overlayGrid = grids.overlayGrid;
-
-        log.time("interpolating field");
+        log.time("sampling globe");
         var d = when.defer(), cancel = this.cancel;
+        var samples = newSamples(globe, 1), y = samples.y;
 
-        var projection = globe.projection;
-        var bounds = globe.bounds(view);
-        // How fast particles move on the screen (arbitrary value chosen for aesthetics).
-        var velocityScale = bounds.height * primaryGrid.particles.velocityScale;
-
-        var columns = [];
-        var point = [];
-        var x = bounds.x;
-        var interpolate = primaryGrid.interpolate;
-        var overlayInterpolate = overlayGrid.interpolate;
-        var hasDistinctOverlay = (primaryGrid !== overlayGrid);
-        var scale = overlayGrid.scale;
-
-        function interpolateColumn(x) {
-            var column = [];
-            for (var y = bounds.y; y <= bounds.yMax; y += 2) {
-                if (mask.isVisible(x, y)) {
-                    point[0] = x; point[1] = y;
-                    var coord = projection.invert(point);
-                    var color = TRANSPARENT_BLACK;
-                    var wind = null;
-                    var scalar = null;
-                    if (coord) {
-                        var λ = coord[0], φ = coord[1];
-                        if (isFinite(λ)) {
-                            if (primaryGrid.type !== "gia" && primaryGrid.type !== "topo") {
-                                wind = interpolate(λ, φ);
-                                
-                                if (wind) {
-                                    wind = distort(projection, λ, φ, x, y, velocityScale, wind);
-                                    scalar = wind[2];
-                                }
-                                if (hasDistinctOverlay) {
-                                    scalar = overlayInterpolate(λ, φ);
-                                }
-                                if (µ.isValue(scalar)) {
-                                    color = scale.gradient(scalar, OVERLAY_ALPHA);
-                                }
-                            } else {
-                                scalar = overlayInterpolate(λ, φ);
-                                color = scale.gradient(scalar, OVERLAY_ALPHA);
-                            }
-                        }
-                    }
-                    if (µ.isValue(wind)) {
-                        column[y+1] = column[y] = wind || HOLE_VECTOR;
-                    } else {
-                        column[y+1] = column[y] = scalar;
-                    }
-                    mask.set(x, y, color).set(x+1, y, color).set(x, y+1, color).set(x+1, y+1, color);
-                }
-            }
-            columns[x+1] = columns[x] = column;
-        }
-
-        report.status("");
-
-        (function batchInterpolate() {
+        (function batchSample() {
             try {
                 if (!cancel.requested) {
                     var start = Date.now();
-                    while (x < bounds.xMax) {
-                        interpolateColumn(x);
-                        x += 2;
+                    while (y <= samples.yMax) {
+                        samples.sampleRow(y++);
                         if ((Date.now() - start) > MAX_TASK_TIME) {
-                            // Interpolation is taking too long. Schedule the next batch for later and yield.
-                            report.progress((x - bounds.x) / (bounds.xMax - bounds.x));
-                            setTimeout(batchInterpolate, MIN_SLEEP_TIME);
+                            // Sampling is taking too long. Schedule the next batch for later and yield.
+                            report.progress((y - samples.y) / (samples.yMax - samples.y + 1));
+                            setTimeout(batchSample, MIN_SLEEP_TIME);
                             return;
                         }
                     }
                 }
-                d.resolve(createField(columns, bounds, mask));
+                d.resolve(samples);
             }
             catch (e) {
                 d.reject(e);
             }
             report.progress(1);  // 100% complete
-            log.timeEnd("interpolating field");
+            log.timeEnd("sampling globe");
         })();
 
         return d.promise;
     }
 
-    function animate(globe, field, grids) {
-        if (!globe || !field || !grids) return;
+    var currentSamples = null;  // samples of the globe as it currently appears on the screen
 
-        var cancel = this.cancel;
-        var bounds = globe.bounds(view);
-        // maxIntensity is the velocity at which particle color intensity is maximum
-        var colorStyles = µ.windIntensityColorScale(INTENSITY_SCALE_STEP, grids.primaryGrid.particles.maxIntensity);
-        var buckets = colorStyles.map(function() { return []; });
-        var particleCount = Math.round(bounds.width * PARTICLE_MULTIPLIER);
-        if (µ.isMobile()) {
-            particleCount *= PARTICLE_REDUCTION;
-        }
-        var fadeFillStyle = µ.isFF() ? "rgba(0, 0, 0, 0.95)" : "rgba(0, 0, 0, 0.97)";  // FF Mac alpha behaves oddly
+    function showSamples(samples) {
+        currentSamples = samples;
+        drawRelief();
+        drawOverlay();
+    }
 
-        log.debug("particle count: " + particleCount);
-        var particles = [];
-        for (var i = 0; i < particleCount; i++) {
-            particles.push(field.randomize({age: _.random(0, MAX_PARTICLE_AGE)}));
-        }
+    /**
+     * Colors a canvas using the current samples.
+     * @param {Object} canvas the canvas element to draw on.
+     * @param {Function?} painter a function(λ, φ, data, i) that writes the color for (λ, φ) into the rgba array data at
+     *        index i. If omitted, the canvas is just cleared.
+     */
+    function paint(canvas, painter) {
+        µ.clearCanvas(canvas);
+        if (!currentSamples || !painter) return;
 
-        function evolve() {
-            buckets.forEach(function(bucket) { bucket.length = 0; });
-            particles.forEach(function(particle) {
-                if (particle.age > MAX_PARTICLE_AGE) {
-                    field.randomize(particle).age = 0;
-                }
-                var x = particle.x;
-                var y = particle.y;
-                var v = field(x, y);  // vector at current position
-                var m = v[2];
-                if (m === null) {
-                    particle.age = MAX_PARTICLE_AGE;  // particle has escaped the grid, never to return...
-                }
-                else {
-                    var xt = x + v[0];
-                    var yt = y + v[1];
-                    if (field.isDefined(xt, yt)) {
-                        // Path from (x,y) to (xt,yt) is visible, so add this particle to the appropriate draw bucket.
-                        particle.xt = xt;
-                        particle.yt = yt;
-                        buckets[colorStyles.indexFor(m)].push(particle);
-                    }
-                    else {
-                        // Particle isn't visible, but it still moves through the field.
-                        particle.x = xt;
-                        particle.y = yt;
-                    }
-                }
-                particle.age += 1;
-            });
-        }
-
-        var g = d3.select("#animation").node().getContext("2d");
-        g.lineWidth = PARTICLE_LINE_WIDTH;
-        g.fillStyle = fadeFillStyle;
-
-        function draw() {
-            // Fade existing particle trails.
-            var prev = g.globalCompositeOperation;
-            g.globalCompositeOperation = "destination-in";
-            g.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
-            g.globalCompositeOperation = prev;
-
-            // Draw new particle trails.
-            buckets.forEach(function(bucket, i) {
-                if (bucket.length > 0) {
-                    g.beginPath();
-                    g.strokeStyle = colorStyles[i];
-                    bucket.forEach(function(particle) {
-                        g.moveTo(particle.x, particle.y);
-                        g.lineTo(particle.xt, particle.yt);
-                        particle.x = particle.xt;
-                        particle.y = particle.yt;
-                    });
-                    g.stroke();
-                }
-            });
-        }
-
-        (function frame() {
-            try {
-                if (cancel.requested) {
-                    field.release();
-                    return;
-                }
-                evolve();
-                draw();
-                setTimeout(frame, FRAME_RATE);
+        var width = currentSamples.width, height = currentSamples.height, coords = currentSamples.coords;
+        var g = canvas.getContext("2d");
+        var image = g.createImageData(width, height), data = image.data;
+        for (var i = 0, n = width * height; i < n; i++) {
+            var λ = coords[i * 2];
+            if (λ === λ) {  // not NaN, so point is inside the globe
+                painter(λ, coords[i * 2 + 1], data, i * 4);
             }
-            catch (e) {
-                report.error(e);
+        }
+
+        if (currentSamples.resolution === 1) {
+            g.putImageData(image, 0, 0);
+        }
+        else {
+            // Stretch the coarse image to fit the view.
+            var draft = document.createElement("canvas");
+            draft.width = width;
+            draft.height = height;
+            draft.getContext("2d").putImageData(image, 0, 0);
+            g.drawImage(draft, 0, 0, width / currentSamples.resolution, height / currentSamples.resolution);
+        }
+    }
+
+    function drawRelief() {
+        var isDetailed = currentSamples && currentSamples.resolution === 1;
+        paint(d3.select("#relief").node(), relief.painter(isDetailed));
+    }
+
+    function overlayPainter(grid) {
+        var interpolate = grid.interpolate, gradient = grid.scale.gradient;
+        return function(λ, φ, data, i) {
+            var value = interpolate(λ, φ);
+            if (µ.isValue(value)) {
+                var color = gradient(value, OVERLAY_ALPHA);
+                data[i    ] = color[0];
+                data[i + 1] = color[1];
+                data[i + 2] = color[2];
+                data[i + 3] = color[3];
             }
-        })();
+        };
+    }
+
+    /**
+     * Draws the GIA data over the globe.
+     */
+    function drawOverlay() {
+        var canvas = d3.select("#overlay").node(), grid = gridAgent.value();
+        paint(canvas, grid && configuration.get("overlay") !== "off" ? overlayPainter(grid) : null);
+
+        // Grid points are too numerous to draw while the globe is moving.
+        if (grid && configuration.get("showGridPoints") && currentSamples && currentSamples.resolution === 1) {
+            drawGridPoints(canvas.getContext("2d"), grid, globeAgent.value());
+        }
     }
 
     function drawGridPoints(ctx, grid, globe) {
-        if (!grid || !globe || !configuration.get("showGridPoints")) return;
-
         ctx.fillStyle = "rgba(255, 255, 255, 1)";
         // Use the clipping behavior of a projection stream to quickly draw visible points.
         var stream = globe.projection.stream({
@@ -821,126 +574,58 @@
         });
     }
 
-    function drawOverlay(field, overlayType) {
-        if (!field) return;
-
-        var ctx = d3.select("#overlay").node().getContext("2d"), grid = (gridAgent.value() || {}).overlayGrid;
-
-        µ.clearCanvas(d3.select("#overlay").node());
-        µ.clearCanvas(d3.select("#scale").node());
-        if (overlayType) {
-            if (overlayType !== "off") {
-                ctx.putImageData(field.overlay, 0, 0);
-            }
-            drawGridPoints(ctx, grid, globeAgent.value());
-        }
-
-        if (grid) {
-            // Draw color bar for reference.
-            var colorBar = d3.select("#scale"), scale = grid.scale, bounds = scale.bounds;
-            var c = colorBar.node(), g = c.getContext("2d"), n = c.width - 1;
-            for (var i = 0; i <= n; i++) {
-                var rgb = scale.gradient(µ.spread(i / n, bounds[0], bounds[1]), 1);
-                g.fillStyle = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
-                g.fillRect(i, 0, 1, c.height);
-            }
-
-            // Show tooltip on hover.
-            colorBar.on("mousemove", function() {
-                var x = d3.mouse(this)[0];
-                var pct = µ.clamp((Math.round(x) - 2) / (n - 2), 0, 1);
-                var value = µ.spread(pct, bounds[0], bounds[1]);
-                var elementId = grid.type === "wind" ? "#location-wind-units" : "#location-value-units";
-                var units = createUnitToggle(elementId, grid).value();
-                colorBar.attr("title", µ.formatScalar(value, units) + " " + units.label);
-            });
-        }
-    }
-
     /**
-     * Extract the date the grids are valid, or the current date if no grid is available.
-     * UNDONE: if the grids hold unloaded products, then the date can be extracted from them.
-     *         This function would simplify nicely.
+     * Draws the color bar in the menu.
      */
-    // function validityDate(grids) {
-    //     // When the active layer is considered "current", use its time as now, otherwise use current time as
-    //     // now (but rounded down to the nearest three-hour block).
-    //     var THREE_HOURS = 3 * HOUR;
-    //     var now = grids ? grids.primaryGrid.date.getTime() : Math.floor(Date.now() / THREE_HOURS) * THREE_HOURS;
-    //     var parts = configuration.get("date").split("/");  // yyyy/mm/dd or "current"
-    //     var hhmm = configuration.get("hour");
-    //     return parts.length > 1 ?
-    //         Date.UTC(+parts[0], parts[1] - 1, +parts[2], +hhmm.substring(0, 2)) :
-    //         parts[0] === "current" ? now : null;
-    // }
-    function validityDate(grids) {
-        var THREE_HOURS = 3 * HOUR;
-        // Use the grid's date if available, otherwise use the current time rounded down to the nearest 3-hour block.
-        var now = Math.floor(Date.now() / THREE_HOURS) * THREE_HOURS;
-        var gridDate = grids && grids.primaryGrid && grids.primaryGrid.date ? grids.primaryGrid.date.getTime() : now;
-        var parts = configuration.get("date").split("/");  // yyyy/mm/dd or "current"
-        var hhmm = configuration.get("hour");
-        return parts.length > 1
-            ? Date.UTC(+parts[0], parts[1] - 1, +parts[2], +hhmm.substring(0, 2))
-            : parts[0] === "current" ? gridDate : now;
+    function drawScale(grid) {
+        var colorBar = d3.select("#scale"), c = µ.clearCanvas(colorBar.node()), g = c.getContext("2d"), n = c.width - 1;
+        var scale = grid.scale, bounds = scale.bounds;
+        for (var i = 0; i <= n; i++) {
+            var rgb = scale.gradient(µ.spread(i / n, bounds[0], bounds[1]), 1);
+            g.fillStyle = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
+            g.fillRect(i, 0, 1, c.height);
+        }
+
+        // Show tooltip on hover.
+        colorBar.on("mousemove", function() {
+            var x = d3.mouse(this)[0];
+            var pct = µ.clamp((Math.round(x) - 2) / (n - 2), 0, 1);
+            var value = µ.spread(pct, bounds[0], bounds[1]);
+            var units = createUnitToggle("#location-value-units", grid).value();
+            colorBar.attr("title", µ.formatScalar(value, units) + " " + units.label);
+        });
+    }
+
+    function formatYearsAgo(yearsAgo) {
+        return yearsAgo === 0 ? "Present day" : d3.format(",")(yearsAgo) + " years ago";
     }
 
     /**
-     * Display the grid's validity date in the menu. Allow toggling between local and UTC time.
+     * Display the specified time in the menu. It is dimmed until the data for that time is on the globe.
      */
-    function showDate(grids) {
-        if (!grids || !grids.primaryGrid) {
-            d3.select("#data-date").text("").classed("local", false);
-            d3.select("#toggle-zone").text("");
-            return;
-        }
-        if (grids.primaryGrid.type === "gia") {
-            // Get the year from configuration and handle "current" properly
-            var configDate = configuration.get("date");
-            var yearText;
-            if (configDate === "current") {
-                yearText = "0 years ago";
-            } else {
-                yearText = configDate + " years ago";
-            }
-            d3.select("#data-date").text(yearText).classed("local", false);
-        }
-        else {
-            var date = new Date(validityDate(grids)), isLocal = d3.select("#data-date").classed("local");
-            var formatted = isLocal ? µ.toLocalISO(date) : µ.toUTCISO(date);
-            d3.select("#data-date").text(formatted + " " + (isLocal ? "Local" : "UTC"));
-            d3.select("#toggle-zone").text("⇄ " + (isLocal ? "UTC" : "Local"));
-        }
+    function showTime(yearsAgo) {
+        var grid = gridAgent.value(), text = formatYearsAgo(yearsAgo);
+        var isDrawn = !!grid && grid.layer === configuration.get("layer") && grid.yearsAgo === yearsAgo;
+        d3.select("#data-time").text(text).classed("pending", !isDrawn);
+        d3.select("#time-slider").attr("aria-valuetext", text).property("value", -yearsAgo);
     }
 
     /**
-     * Display the grids' types in the menu.
+     * Display the grid's details in the menu.
      */
-    function showGridDetails(grids) {
-        showDate(grids);
-        var description = "", center = "";
-        if (grids) {
-            var langCode = d3.select("body").attr("data-lang") || "en";
-            var pd = grids.primaryGrid.description(langCode), od = grids.overlayGrid.description(langCode);
-            description = od.name + od.qualifier;
-            if (grids.primaryGrid !== grids.overlayGrid) {
-                // Combine both grid descriptions together with a " + " if their qualifiers are the same.
-                description = (pd.qualifier === od.qualifier ? pd.name : pd.name + pd.qualifier) + " + " + description;
-            }
-            center = grids.overlayGrid.source;
-        }
-        d3.select("#data-layer").text(description);
-        d3.select("#data-center").text(center);
+    function showGridDetails(grid) {
+        d3.select("#data-layer").text(grid.name);
+        d3.select("#data-center").text(grid.source);
     }
 
     /**
-     * Constructs a toggler for the specified product's units, storing the toggle state on the element having
-     * the specified id. For example, given a product having units ["m/s", "mph"], the object returned by this
-     * method sets the element's "data-index" attribute to 0 for m/s and 1 for mph. Calling value() returns the
+     * Constructs a toggler for the specified grid's units, storing the toggle state on the element having
+     * the specified id. For example, given a grid having units ["m", "cm"], the object returned by this
+     * method sets the element's "data-index" attribute to 0 for m and 1 for cm. Calling value() returns the
      * currently active units object. Calling next() increments the index.
      */
-    function createUnitToggle(id, product) {
-        var units = product.units, size = units.length;
+    function createUnitToggle(id, grid) {
+        var units = grid.units, size = units.length;
         var index = +(d3.select(id).attr("data-index") || 0) % size;
         return {
             value: function() {
@@ -952,98 +637,60 @@
         };
     }
 
+    // Stores the [lon, lat] coordinates of the currently marked location, if any. This is used to update the
+    // location details when the data changes.
+    var activeLocation = null;
+
     /**
-     * Display the specified wind value. Allow toggling between the different types of wind units.
+     * @returns {Boolean} true if the [x, y] point on the screen is inside the outline of the globe.
      */
-    function showWindAtLocation(wind, product) {
-        var unitToggle = createUnitToggle("#location-wind-units", product), units = unitToggle.value();
-        d3.select("#location-wind").text(µ.formatVector(wind, units));
-        d3.select("#location-wind-units").text(units.label).on("click", function() {
-            unitToggle.next();
-            showWindAtLocation(wind, product);
-        });
+    function isInsideGlobe(point) {
+        if (!currentSamples || !point) return false;
+        var x = Math.floor(point[0] * currentSamples.resolution), y = Math.floor(point[1] * currentSamples.resolution);
+        return 0 <= x && x < currentSamples.width && 0 <= y && y < currentSamples.height &&
+            _.isFinite(currentSamples.coords[(y * currentSamples.width + x) * 2]);
     }
 
     /**
-     * Display the specified overlay value. Allow toggling between the different types of supported units.
+     * Mark the location at the given [x, y] point and its corresponding [lon, lat] coordinates. The location may
+     * not be valid, in which case nothing happens.
      */
-    function showOverlayValueAtLocation(value, product) {
-        var unitToggle = createUnitToggle("#location-value-units", product), units = unitToggle.value();
-        d3.select("#location-value").text(µ.formatScalar(value, units));
-        d3.select("#location-value-units").text(units.label).on("click", function() {
-            unitToggle.next();
-            showOverlayValueAtLocation(value, product);
-        });
+    function selectLocation(point, coord) {
+        if (isInsideGlobe(point) && coord && _.isFinite(coord[0]) && _.isFinite(coord[1])) {
+            activeLocation = coord;
+            rendererAgent.trigger("mark");
+            showLocationDetails();
+        }
     }
 
-    // Stores the point and coordinate of the currently visible location. This is used to update the location
-    // details when the field changes.
-    var activeLocation = {};
-
     /**
-     * Display a local data callout at the given [x, y] point and its corresponding [lon, lat] coordinates.
-     * The location may not be valid, in which case no callout is displayed. Display location data for both
-     * the primary grid and overlay grid, performing interpolation when necessary.
+     * Display the data at the marked location. Allow toggling between the different types of supported units.
      */
-    function showLocationDetails(point, coord) {
-        point = point || [];
-        coord = coord || [];
-        var grids = gridAgent.value(), field = fieldAgent.value(), λ = coord[0], φ = coord[1];
-        var grids = gridAgent.value(), λ = coord[0], φ = coord[1];
-        if (!field || !field.isInsideBoundary(point[0], point[1])) {
-            return;
-        }
-
-        clearLocationDetails(false);  // clean the slate
-        activeLocation = {point: point, coord: coord};  // remember where the current location is
-
-        if (_.isFinite(λ) && _.isFinite(φ)) {
-            d3.select("#location-coord").text(µ.formatCoordinates(λ, φ));
-            d3.select("#location-close").classed("invisible", false);
-        }
-
-        if (field.isDefined(point[0], point[1]) && grids) {
-            if (grids.primaryGrid.type !== "gia" && grids.primaryGrid.type !== "topo") {
-                var wind = grids.primaryGrid.interpolate(λ, φ);
-                if (µ.isValue(wind)) {
-                    showWindAtLocation(wind, grids.primaryGrid);
-                }
-            }
-            if (
-                grids.overlayGrid !== grids.primaryGrid ||
-                grids.primaryGrid.type === "gia" ||
-                grids.primaryGrid.type === "topo"
-            ) {
-                var value = grids.overlayGrid.interpolate(λ, φ);
-                if (µ.isValue(value)) {
-                    showOverlayValueAtLocation(value, grids.overlayGrid);
-                }
+    function showLocationDetails() {
+        var grid = gridAgent.value(), coordText = "", valueText = "", unitsText = "";
+        if (activeLocation) {
+            coordText = µ.formatCoordinates(activeLocation[0], activeLocation[1]);
+            var value = grid ? grid.interpolate(activeLocation[0], activeLocation[1]) : null;
+            if (µ.isValue(value)) {
+                var unitToggle = createUnitToggle("#location-value-units", grid), units = unitToggle.value();
+                valueText = µ.formatScalar(value, units);
+                unitsText = units.label;
+                d3.select("#location-value-units").on("click", function() {
+                    unitToggle.next();
+                    showLocationDetails();
+                });
             }
         }
+        d3.select("#location-coord").text(coordText);
+        d3.select("#location-close").classed("invisible", !activeLocation);
+        d3.select("#location-value").text(valueText);
+        d3.select("#location-value-units").text(unitsText);
     }
 
-    function updateLocationDetails() {
-        showLocationDetails(activeLocation.point, activeLocation.coord);
-    }
-
-    function clearLocationDetails(clearEverything) {
-        d3.select("#location-coord").text("");
-        d3.select("#location-close").classed("invisible", true);
-        d3.select("#location-wind").text("");
-        d3.select("#location-wind-units").text("");
-        d3.select("#location-value").text("");
-        d3.select("#location-value-units").text("");
-        if (clearEverything) {
-            activeLocation = {};
-            d3.select(".location-mark").remove();
-        }
-    }
-
-    function stopCurrentAnimation(alsoClearCanvas) {
-        animatorAgent.cancel();
-        if (alsoClearCanvas) {
-            µ.clearCanvas(d3.select("#animation").node());
-        }
+    function clearLocation() {
+        activeLocation = null;
+        d3.select(".location-mark").remove();
+        showLocationDetails();
     }
 
     /**
@@ -1065,10 +712,12 @@
         });
     }
 
-    function reportSponsorClick(type) {
-        if (ga) {
-            ga("send", "event", "sponsor", type);
-        }
+    /**
+     * Sizes the drawing surfaces to fill the browser's view.
+     */
+    function fillView() {
+        view = µ.view();
+        d3.selectAll(".fill-screen").attr("width", view.width).attr("height", view.height);
     }
 
     /**
@@ -1078,15 +727,7 @@
     function init() {
         report.status("Initializing...");
 
-        d3.select("#sponsor-link")
-            .attr("target", µ.isEmbeddedInIFrame() ? "_new" : null)
-            .on("click", reportSponsorClick.bind(null, "click"))
-            .on("contextmenu", reportSponsorClick.bind(null, "right-click"))
-        d3.select("#sponsor-hide").on("click", function() {
-            d3.select("#sponsor").classed("invisible", true);
-        });
-
-        d3.selectAll(".fill-screen").attr("width", view.width).attr("height", view.height);
+        fillView();
         // Adjust size of the scale canvas to fill the width of the menu to the right of the label.
         var label = d3.select("#scale-label").node();
         d3.select("#scale")
@@ -1095,7 +736,7 @@
 
         d3.select("#show-menu").on("click", function() {
             if (µ.isEmbeddedInIFrame()) {
-                window.open("http://earth.nullschool.net/" + window.location.hash, "_blank");
+                window.open(window.location.href, "_blank");
             }
             else {
                 d3.select("#menu").classed("invisible", !d3.select("#menu").classed("invisible"));
@@ -1131,40 +772,23 @@
             globeAgent.submit(buildGlobe, attr);
         });
 
-        gridAgent.listenTo(configuration, "change", function() {
-            var changed = _.keys(configuration.changedAttributes()), rebuildRequired = false;
-
-            // Build a new grid if any layer-related attributes have changed.
-            if (_.intersection(changed, ["date", "hour", "param", "surface", "level"]).length > 0) {
-                rebuildRequired = true;
-            }
-            // Build a new grid if the new overlay type is different from the current one.
-            var overlayType = configuration.get("overlayType") || "default";
-            if (_.indexOf(changed, "overlayType") >= 0 && overlayType !== "off") {
-                var grids = (gridAgent.value() || {}), primary = grids.primaryGrid, overlay = grids.overlayGrid;
-                if (!overlay) {
-                    // Do a rebuild if we have no overlay grid.
-                    rebuildRequired = true;
-                }
-                else if (overlay.type !== overlayType && !(overlayType === "default" && primary === overlay)) {
-                    // Do a rebuild if the types are different.
-                    rebuildRequired = true;
-                }
-            }
-
-            if (rebuildRequired) {
-                gridAgent.submit(buildGrids);
-            }
+        gridAgent.listenTo(configuration, "change:layer change:yearsAgo", function() {
+            gridAgent.submit(buildGrid);
         });
         gridAgent.on("submit", function() {
-            showGridDetails(null);
+            if (selectedYearsAgo === null) {
+                showTime(configuration.get("layer") === "gia" ? configuration.get("yearsAgo") : 0);
+            }
         });
-        gridAgent.on("update", function(grids) {
-            showGridDetails(grids);
-        });
-        d3.select("#toggle-zone").on("click", function() {
-            d3.select("#data-date").classed("local", !d3.select("#data-date").classed("local"));
-            showDate(gridAgent.cancel.requested ? null : gridAgent.value());
+        gridAgent.on("update", function(grid) {
+            report.status("");
+            if (selectedYearsAgo === null) {  // otherwise, the user is already choosing another time
+                showTime(grid.yearsAgo);
+            }
+            showGridDetails(grid);
+            showLocationDetails();
+            drawScale(grid);
+            drawOverlay();
         });
 
         function startRendering() {
@@ -1173,142 +797,33 @@
         rendererAgent.listenTo(meshAgent, "update", startRendering);
         rendererAgent.listenTo(globeAgent, "update", startRendering);
 
-        function startInterpolation() {
-            fieldAgent.submit(interpolateField, globeAgent.value(), gridAgent.value());
-        }
-        function cancelInterpolation() {
-            fieldAgent.cancel();
-        }
-        fieldAgent.listenTo(gridAgent, "update", startInterpolation);
-        fieldAgent.listenTo(rendererAgent, "render", startInterpolation);
-        fieldAgent.listenTo(rendererAgent, "start", cancelInterpolation);
-        fieldAgent.listenTo(rendererAgent, "redraw", cancelInterpolation);
-
-        // animatorAgent.listenTo(fieldAgent, "update", function(field) {
-        //     animatorAgent.submit(animate, globeAgent.value(), field, gridAgent.value());
-        // });
-        animatorAgent.listenTo(rendererAgent, "start", stopCurrentAnimation.bind(null, true));
-        animatorAgent.listenTo(gridAgent, "submit", stopCurrentAnimation.bind(null, false));
-        animatorAgent.listenTo(fieldAgent, "submit", stopCurrentAnimation.bind(null, false));
-
-        overlayAgent.listenTo(fieldAgent, "update", function() {
-            overlayAgent.submit(drawOverlay, fieldAgent.value(), configuration.get("overlayType"));
+        samplesAgent.listenTo(rendererAgent, "start", function() {
+            samplesAgent.cancel();
         });
-        overlayAgent.listenTo(rendererAgent, "start", function() {
-            overlayAgent.submit(drawOverlay, fieldAgent.value(), null);
+        samplesAgent.listenTo(rendererAgent, "render", function() {
+            samplesAgent.submit(sampleGlobe, globeAgent.value());
         });
-        overlayAgent.listenTo(configuration, "change", function() {
-            var changed = _.keys(configuration.changedAttributes())
-            // if only overlay relevant flags have changed...
-            if (_.intersection(changed, ["overlayType", "showGridPoints"]).length > 0) {
-                overlayAgent.submit(drawOverlay, fieldAgent.value(), configuration.get("overlayType"));
+        samplesAgent.on("update", function(samples) {
+            if (downloadsInProgress === 0) {
+                report.status("");
             }
+            showSamples(samples);
         });
 
-        // Add event handlers for showing, updating, and removing location details.
-        inputController.on("click", showLocationDetails);
-        fieldAgent.on("update", updateLocationDetails);
-        d3.select("#location-close").on("click", _.partial(clearLocationDetails, true));
+        configuration.on("change:overlay change:showGridPoints", drawOverlay);
 
-        // Modify menu depending on what mode we're in.
-        configuration.on("change:param", function(context, mode) {
-            d3.selectAll(".gia-mode").classed("invisible", mode !== "gia");
-            d3.selectAll(".topo-mode").classed("invisible", mode !== "topo");
-            d3.selectAll(".ocean-mode").classed("invisible", mode !== "ocean");
-            d3.selectAll(".wind-mode").classed("invisible", mode !== "wind");
-            switch (mode) {
-                case "wind":
-                    d3.select("#nav-backward-more").attr("title", "-1 Day");
-                    d3.select("#nav-backward").attr("title", "-3 Hours");
-                    d3.select("#nav-forward").attr("title", "+3 Hours");
-                    d3.select("#nav-forward-more").attr("title", "+1 Day");
-                    break;
-                case "ocean":
-                    d3.select("#nav-backward-more").attr("title", "-1 Month");
-                    d3.select("#nav-backward").attr("title", "-5 Days");
-                    d3.select("#nav-forward").attr("title", "+5 Days");
-                    d3.select("#nav-forward-more").attr("title", "+1 Month");
-                    break;
-                case "gia":
-                    d3.select("#nav-backward-more").attr("title", "Jump back 1000 years");
-                    d3.select("#nav-backward").attr("title", "Previous time period (250 years)");
-                    d3.select("#nav-forward").attr("title", "Next time period (250 years)");
-                    d3.select("#nav-forward-more").attr("title", "Jump forward 1000 years");
-                    break;
-                case "topo":
-                    d3.select("#nav-backward-more").attr("title", "Jump back 1000 years");
-                    d3.select("#nav-backward").attr("title", "Previous time period (250 years)");
-                    d3.select("#nav-forward").attr("title", "Next time period (250 years)");
-                    d3.select("#nav-forward-more").attr("title", "Jump forward 1000 years");
-                    break;
-            }
-        });
+        // The globe remains usable without its relief, so don't bother the user if it cannot be loaded.
+        relief.load(drawRelief).otherwise(log.error);
 
-        d3.select("#gia-mode-enable").on("click", function() {
-            if (configuration.get("param") !== "gia") {
-                configuration.save({param: "gia", surface: "surface", level: "level", overlayType: "default"});
-            }
-        });
-        configuration.on("change:param", function(x, param) {
-            d3.select("#gia-mode-enable").classed("highlighted", param === "gia");
-        });
-        d3.select("#topo-mode-enable").on("click", function() {
-            if (configuration.get("param") !== "topo") {
-                configuration.save({param: "topo", surface: "surface", level: "level", overlayType: "default"});
-            }
-        });
-        configuration.on("change:param", function(x, param) {
-            d3.select("#topo-mode-enable").classed("highlighted", param === "topo");
-        });
-        // Add handlers for mode buttons.
-        d3.select("#wind-mode-enable").on("click", function() {
-            if (configuration.get("param") !== "wind") {
-                configuration.save({param: "wind", surface: "surface", level: "level", overlayType: "default"});
-            }
-        });
-        configuration.on("change:param", function(x, param) {
-            d3.select("#wind-mode-enable").classed("highlighted", param === "wind");
-        });
+        // Add event handlers for showing and removing location details.
+        inputController.on("click", selectLocation);
+        d3.select("#location-close").on("click", clearLocation);
 
-        d3.select("#ocean-mode-enable").on("click", function() {
-            if (configuration.get("param") !== "ocean") {
-                // When switching between modes, there may be no associated data for the current date. So we need
-                // find the closest available according to the catalog. This is not necessary if date is "current".
-                // UNDONE: this code is annoying. should be easier to get date for closest ocean product.
-                var ocean = {param: "ocean", surface: "surface", level: "currents", overlayType: "default"};
-                var attr = _.clone(configuration.attributes);
-                if (attr.date === "current") {
-                    configuration.save(ocean);
-                }
-                else {
-                    when.all(products.productsFor(_.extend(attr, ocean))).spread(function(product) {
-                        if (product.date) {
-                            configuration.save(_.extend(ocean, µ.dateToConfig(product.date)));
-                        }
-                    }).otherwise(report.error);
-                }
-                stopCurrentAnimation(true);  // cleanup particle artifacts over continents
-            }
+        products.giaCatalog.then(initTimeControl).otherwise(log.error);
+        configuration.on("change:layer", function(context, layer) {
+            d3.select("#time-slider").property("disabled", layer !== "gia");
+            d3.selectAll(".time-button").classed("disabled", layer !== "gia");
         });
-        configuration.on("change:param", function(x, param) {
-            d3.select("#ocean-mode-enable").classed("highlighted", param === "ocean");
-        });
-
-        // Add logic to disable buttons that are incompatible with each other.
-        configuration.on("change:overlayType", function(x, ot) {
-            d3.select("#surface-level").classed("disabled", ot === "air_density" || ot === "wind_power_density");
-        });
-        configuration.on("change:surface", function(x, s) {
-            d3.select("#overlay-air_density").classed("disabled", s === "surface");
-            d3.select("#overlay-wind_power_density").classed("disabled", s === "surface");
-        });
-
-        // Add event handlers for the time navigation buttons.
-        d3.select("#nav-backward-more").on("click", navigate.bind(null, -10));
-        d3.select("#nav-forward-more" ).on("click", navigate.bind(null, +10));
-        d3.select("#nav-backward"     ).on("click", navigate.bind(null, -1));
-        d3.select("#nav-forward"      ).on("click", navigate.bind(null, +1));
-        d3.select("#nav-now").on("click", function() { configuration.save({date: "current", hour: ""}); });
 
         d3.select("#option-show-grid").on("click", function() {
             configuration.save({showGridPoints: !configuration.get("showGridPoints")});
@@ -1317,26 +832,11 @@
             d3.select("#option-show-grid").classed("highlighted", showGridPoints);
         });
 
-        // Add handlers for all wind level buttons.
-        d3.selectAll(".surface").each(function() {
-            var id = this.id, parts = id.split("-");
-            bindButtonToConfiguration("#" + id, {param: "wind", surface: parts[0], level: parts[1]});
-        });
-
-        // Add handlers for ocean animation types.
-        bindButtonToConfiguration("#animate-currents", {param: "ocean", surface: "surface", level: "currents"});
-
         // Add handlers for all overlay buttons.
-        products.overlayTypes.forEach(function(type) {
-            bindButtonToConfiguration("#overlay-" + type, {overlayType: type});
+        products.layers.forEach(function(layer) {
+            bindButtonToConfiguration("#overlay-" + layer, {layer: layer, overlay: "on"});
         });
-        bindButtonToConfiguration("#overlay-wind", {param: "wind", overlayType: "default"});
-        bindButtonToConfiguration("#overlay-gia", {param: "gia", overlayType: "default"});
-        bindButtonToConfiguration("#overlay-topo", {param: "topo", overlayType: "default"});
-        bindButtonToConfiguration("#overlay-gia-off", {overlayType: "off"});
-        bindButtonToConfiguration("#overlay-topo-off", {overlayType: "off"});
-        bindButtonToConfiguration("#overlay-ocean-off", {overlayType: "off"});
-        bindButtonToConfiguration("#overlay-currents", {overlayType: "default"});
+        bindButtonToConfiguration("#overlay-off", {overlay: "off"});
 
         // Add handlers for all projection buttons.
         globes.keys().forEach(function(p) {
@@ -1345,23 +845,14 @@
 
         // When touch device changes between portrait and landscape, rebuild globe using the new view size.
         d3.select(window).on("orientationchange", function() {
-            view = µ.view();
+            fillView();
+            currentSamples = null;  // no longer match the size of the view
             globeAgent.submit(buildGlobe, configuration.get("projection"));
         });
     }
 
     function start() {
         // Everything is now set up, so load configuration from the hash fragment and kick off change events.
-        // if (!window.location.hash) {
-        //     configuration.save({
-        //         param: "gia",
-        //         surface: "surface",
-        //         level: "level",
-        //         overlayType: "default",
-        //         date: "current",
-        //         hour: ""
-        //     });
-        // }
         configuration.fetch();
     }
 

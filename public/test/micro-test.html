@@ -67,27 +67,6 @@
             equal(µ.floorMod(-1e-16, 10), 0);
         });
 
-        test("ymdRedelimit", function() {
-            equal(µ.ymdRedelimit("2014-01-02", "-", "/"), "2014/01/02");
-            equal(µ.ymdRedelimit("2014-01-02", "-", ""), "20140102");
-            equal(µ.ymdRedelimit("2014/01/02", "/", "-"), "2014-01-02");
-            equal(µ.ymdRedelimit("2014/01/02", "/", ""), "20140102");
-            equal(µ.ymdRedelimit("20140102", "", "/"), "2014/01/02");
-            equal(µ.ymdRedelimit("20140102", "", "-"), "2014-01-02");
-
-            equal(µ.ymdRedelimit("2014-01-02T01:00Z", "-", ""), "20140102");
-            equal(µ.ymdRedelimit("20140102-0000Z", "", "-"), "2014-01-02");
-            equal(µ.ymdRedelimit("20140102-0000Z", "", "/"), "2014/01/02");
-        });
-
-        test("dateToUTCymd", function() {
-            equal(µ.dateToUTCymd(new Date("2014-01-02T00:00Z"), "/"), "2014/01/02");
-            equal(µ.dateToUTCymd(new Date("2014-01-02T00:00Z"), "-"), "2014-01-02");
-            equal(µ.dateToUTCymd(new Date("2014-01-02T00:00Z"), ""), "20140102");
-            equal(µ.dateToUTCymd(new Date("2014-01-02T00:00Z")), "20140102");
-            equal(µ.dateToUTCymd(new Date("2014-01-02T00:00:00.000+09:00"), "/"), "2014/01/01");
-        });
-
         test("view", function() {
             var view = µ.view();
             ok(view.width > 0);
@@ -109,103 +88,80 @@
             deepEqual(f(2, 4), [0, 0, 0, 4]);
         });
 
+        test("formatScalar", function() {
+            var cm = {conversion: function(x) { return x * 100; }, precision: 1};
+            equal(µ.formatScalar(0.123, cm), "12.3");
+            equal(µ.formatScalar(-0.123, cm), "-12.3");
+            equal(µ.formatScalar(-0.0001, cm), "0.0");
+            equal(µ.formatScalar(-0.001, cm), "-0.1");
+        });
+
         var projections = d3.map({
             a: function() {},
             b: function() {},
             orthographic: function() {}
         });
 
-        var overlays = d3.set(["none", "wind", "temp", "foo"]);
+        var layers = d3.set(["gia", "topo"]);
 
         var TOPOLOGY = "/data/earth-topo.json?v2";
         function args(x) {
-            x.hour = x.hour || "";
-            x.topology = x.topology || TOPOLOGY;
-            x.projection = x.projection || "orthographic";
-            x.showGridPoints = x.showGridPoints || false;
-            x.orientation = x.orientation || "";
-            x.overlayType = x.overlayType || "default";
-            return x;
+            return _.extend({
+                yearsAgo: 12000,
+                layer: "gia",
+                overlay: "on",
+                projection: "orthographic",
+                orientation: "",
+                topology: TOPOLOGY,
+                showGridPoints: false
+            }, x);
+        }
+
+        function parse(hash) {
+            return µ.parse(hash, projections, layers);
         }
 
         test("parse", function() {
-
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa"}));
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa"}));
-            deepEqual(
-                µ.parse("2013/11/20/0900Z/wind/isobaric/1000hPa", projections, overlays),
-                args({date: "2013/11/20", hour: "0900", param: "wind", surface: "isobaric", level: "1000hPa"}));
-            deepEqual(
-                µ.parse("2013/1/1/900Z/wind/isobaric/1000hPa", projections, overlays),
-                args({date: "2013/01/01", hour: "0900", param: "wind", surface: "isobaric", level: "1000hPa"}));
-            deepEqual(
-                µ.parse("9999/99/99/9999Z/temp/something/1hPa", projections, overlays),
-                args({date: "9999/99/99", hour: "9999", param: "temp", surface: "something", level: "1hPa"}));
-            deepEqual(
-                µ.parse("current/x/y/z/a", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "a", orientation: ""}));
-            deepEqual(
-                µ.parse("current/x/y/z/b=", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "b", orientation: ""}));
-            deepEqual(
-                µ.parse("current/x/y/z/a=-,.", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "a", orientation: "-,."}));
-            deepEqual(
-                µ.parse("current/x/y/z/b=1///abc/blah=barney/?..%21%30#", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "b", orientation: "1"}));
-            deepEqual(
-                µ.parse("current/x/y/z/a=1", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "a", orientation: "1"}));
-            deepEqual(
-                µ.parse("current/x/y/z/a=1/b", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "b", orientation: ""}));
-            deepEqual(
-                µ.parse("current/x/y/z/a=1/b=2", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z", projection: "b", orientation: "2"}));
-            deepEqual(
-                µ.parse("current/x/y/z/a=abc", projections, overlays),
-                args({date: "current", param: "x", surface: "y", level: "z"}));
-
-            deepEqual(µ.parse(null, projections, overlays), {});
-            deepEqual(µ.parse("", projections, overlays), {});
-            deepEqual(µ.parse("/", projections, overlays), {});
-            deepEqual(µ.parse("current/", projections, overlays), {});
-            deepEqual(µ.parse("current/wind", projections, overlays), {});
-            deepEqual(µ.parse("current/wind/isobaric", projections, overlays), {});
-            deepEqual(µ.parse("current/wind/isobaric/", projections, overlays), {});
-            deepEqual(µ.parse("current/w ind/isobaric/", projections, overlays), {});
-            deepEqual(µ.parse("current/wind/isobar ic/", projections, overlays), {});
+            deepEqual(parse("10000/gia/orthographic"), args({yearsAgo: 10000}));
+            deepEqual(parse("0/gia"), args({yearsAgo: 0}));
+            deepEqual(parse("250/topo/a=-,."), args({yearsAgo: 250, layer: "topo", projection: "a", orientation: "-,."}));
+            deepEqual(parse("250/gia/b="), args({yearsAgo: 250, projection: "b"}));
+            deepEqual(parse("250/gia/a=1/b=2"), args({yearsAgo: 250, projection: "b", orientation: "2"}));
+            deepEqual(parse("250/gia/a=abc"), args({yearsAgo: 250}));
+            deepEqual(parse("250/gia/overlay=off/a=1/grid=on"),
+                args({yearsAgo: 250, overlay: "off", projection: "a", orientation: "1", showGridPoints: true}));
         });
 
-        test("parse-overlays", function() {
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/overlay=none", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa", overlayType: "none"}));
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/overlay=temp", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa", overlayType: "temp"}));
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/overlay=foo", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa", overlayType: "foo"}));
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/overlay=wind", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa", overlayType: "wind"}));
-            deepEqual(
-                µ.parse("current/wind/isobaric/1000hPa/overlay=bad", projections, overlays),
-                args({date: "current", param: "wind", surface: "isobaric", level: "1000hPa", overlayType: "default"}));
+        test("parse-falls-back-to-defaults", function() {
+            deepEqual(parse(null), args());
+            deepEqual(parse(""), args());
+            deepEqual(parse("/"), args());
+            deepEqual(parse("nonsense/b=1///abc/blah=barney/?..%21%30#"), args({projection: "b", orientation: "1"}));
+        });
+
+        test("parse-links-from-earlier-versions", function() {
+            deepEqual(parse("current/gia/surface/level/a=1"), args({projection: "a", orientation: "1"}));
+            deepEqual(parse("11750/Z/gia/surface/level/a"), args({yearsAgo: 11750, projection: "a"}));
+            deepEqual(parse("current/topo/surface/level/overlay=off/a"),
+                args({layer: "topo", overlay: "off", projection: "a"}));
+        });
+
+        test("configuration-hash-roundtrips", function() {
+            [
+                "10000/gia/orthographic",
+                "0/gia/orthographic=-85.00,55.00,400",
+                "250/topo/overlay=off/a=1,2,3/grid=on"
+            ].forEach(function(hash) {
+                var config = µ.buildConfiguration(projections, layers);
+                config.set(parse(hash));
+                equal(config.toHash(), hash);
+            });
         });
 
         test("configuration-defaults", function() {
-            var config = µ.buildConfiguration(projections, overlays);
+            var config = µ.buildConfiguration(projections, layers);
             config.fetch();
-            deepEqual(
-                config.attributes,
-                args({date: "current", param: "wind", surface: "surface", level: "level",
-                    projection: "orthographic", orientation: ""}));
+            deepEqual(config.attributes, args());
         });
 
         test("agent-initial", function() {
