@@ -79,6 +79,74 @@
             equal(grid.interpolate(45, -30), null);
         });
 
+        test("adjustTopography", function() {
+            function gridOf(value) {
+                return {source: "s" + value, yearsAgo: 500, interpolate: function() { return value; }};
+            }
+            var grid = products.adjustTopography(gridOf(40), gridOf(100));
+            equal(grid.interpolate(0, 0), -60, "land 40 m above today's sea was 60 m under a sea that stood 100 m higher");
+            equal(grid.yearsAgo, 500);
+            equal(products.adjustTopography(gridOf(-40), gridOf(-100)).interpolate(0, 0), 60);
+            equal(products.adjustTopography(gridOf(0), gridOf(0)).interpolate(0, 0), 0);
+            equal(products.adjustTopography(gridOf(null), gridOf(1)).interpolate(0, 0), null);
+            equal(products.adjustTopography(gridOf(1), gridOf(null)).interpolate(0, 0), null);
+        });
+
+        test("groundedIce", function() {
+            function gridOf(value) {
+                return {interpolate: function() { return value; }, extent: function() { return value > 0 ? 1 : 0; }};
+            }
+            function groundedIce(elevation, thickness) {
+                var grid = products.adjustTopography(gridOf(elevation), gridOf(0), gridOf(thickness));
+                return grid.groundedIce(0, 0);
+            }
+            equal(products.adjustTopography(gridOf(1), gridOf(0)).groundedIce, null, "ice not included");
+            equal(groundedIce(50, 1000), 1000, "on land");
+            equal(groundedIce(50, 0), 0, "land without ice");
+            equal(groundedIce(-50, 0), 0, "sea without ice");
+            equal(groundedIce(-920, 1001), 1001, "reaches the bottom of the sea");
+            equal(groundedIce(-920, 999), 0, "floats");
+        });
+
+        asyncTest("load-topo-ice", 10, function() {
+            function iceAt(grid, λ, φ) {
+                return grid.groundedIce(λ, φ);
+            }
+            function hasMarginNear(grid, λ, φ) {
+                return _.flatten(grid.iceMargin.coordinates, true).some(function(p) {
+                    return Math.abs(p[0] - λ) < 3 && Math.abs(p[1] - φ) < 3;
+                });
+            }
+            when.all([products.load("topo", 0, true), products.load("topo", 12000, true)]).spread(function(present, past) {
+                ok(iceAt(past, -100, 63) > 2000, "Keewatin was under the Laurentide ice sheet");
+                equal(iceAt(present, -100, 63), 0);
+                ok(iceAt(past, -40, 72) > 2000, "Greenland");
+                ok(iceAt(present, -40, 72) > 2000);
+                equal(iceAt(past, -160, 0), 0, "no ice in the Pacific");
+                ok(hasMarginNear(past, -96, 49), "southern edge of the Laurentide ice sheet");
+                ok(!hasMarginNear(present, -96, 49));
+                ok(!hasMarginNear(present, -0.7, -80), "no edge where the grid wraps around");
+                ok(iceAt(present, -0.7, -80) > 2000, "no gap in Antarctica at the edge of the grid");
+                equal(past.source, "GEBCO 2025 + GI36 Ice History with VM2");
+                start();
+            }).otherwise(µ.log().error);
+        });
+
+        asyncTest("load-topo", 9, function() {
+            when.all([products.load("topo", 0), products.load("topo", 12000)]).spread(function(present, past) {
+                equal(past.layer, "topo");
+                equal(past.yearsAgo, 12000);
+                equal(past.source, "GEBCO 2025 + GI36 Ice History with VM2");
+                ok(present.interpolate(2.5, 54.8) < 0, "Dogger Bank is under water today");
+                ok(past.interpolate(2.5, 54.8) > 0, "Dogger Bank was land 12,000 years ago");
+                ok(present.interpolate(-168, 69) < 0, "Chukchi shelf is under water today");
+                ok(past.interpolate(-168, 69) > 0, "Chukchi shelf was part of the Bering land bridge");
+                ok(present.interpolate(-75.7, 45.4) > 0, "Ottawa is above water today");
+                ok(past.interpolate(-75.7, 45.4) < 0, "Ottawa was under the Champlain Sea");
+                start();
+            }).otherwise(µ.log().error);
+        });
+
         asyncTest("load", 6, function() {
             products.load("gia", 10100).then(function(grid) {
                 equal(grid.layer, "gia");

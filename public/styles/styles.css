@@ -140,6 +140,33 @@ body {
     color: #888888;
 }
 
+#shoreline-then {
+    color: #ffd040;  /* matches SHORELINE_COLOR in earth.js */
+}
+
+#ice-margin-key {
+    color: #ff3db5;  /* matches .ice-margin */
+}
+
+#scale {
+    touch-action: none;  /* a finger reads values from the scale rather than scrolling the page */
+}
+
+#scale-tip {
+    position: fixed;  /* placed by showScaleTip in earth.js */
+    font-size: 1.5rem;
+    white-space: nowrap;
+    color: #111111;
+    background-color: rgba(238, 238, 238, 0.95);
+    border-radius: 0.4rem;
+    padding: 0.2rem 0.8rem;
+    pointer-events: none;
+}
+
+#scale-tip.invisible {
+    display: none;
+}
+
 #time-control {
     display: flex;
     align-items: center;
@@ -230,6 +257,19 @@ body {
 .coastline, .lakes {
     stroke: #ffffff;
     stroke-width: 1.25;
+    stroke-opacity: 0.35;
+    fill: none;
+}
+
+/* The present day coastline stands out more when there is a shoreline of the past to compare it with. */
+.topo .coastline {
+    stroke-opacity: 0.8;
+}
+
+.ice-margin {
+    stroke: #ff3db5;
+    stroke-width: 2.5;
+    stroke-dasharray: 9 6;
     fill: none;
 }
 

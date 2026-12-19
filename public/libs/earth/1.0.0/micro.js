@@ -181,6 +181,76 @@ var µ = function() {
     }
 
     /**
+     * Traces the lines along which a grid of values crosses zero, using the "marching squares" method.
+     *
+     * @param {Number} nx the number of columns in the grid.
+     * @param {Number} ny the number of rows in the grid.
+     * @param values array of nx * ny values, row by row. None may be missing.
+     * @returns {Array} an array of lines. Each line is an array of [column, row] points, with fractional positions. The
+     *          first and last points of a closed line are the same.
+     */
+    function contour(nx, ny, values) {
+        // A line passes from edge to edge of the grid's cells. Edge 2p connects grid point p to the one on its right, and
+        // edge 2p+1 connects it to the one below. The links hold, for each edge on a line, the edges before and after it.
+        var links = {};
+
+        function link(a, b) {
+            (links[a] = links[a] || []).push(b);
+            (links[b] = links[b] || []).push(a);
+        }
+
+        for (var j = 0; j < ny - 1; j++) {
+            for (var i = 0; i < nx - 1; i++) {
+                var p = j * nx + i;
+                var tl = values[p] > 0, tr = values[p + 1] > 0, bl = values[p + nx] > 0, br = values[p + nx + 1] > 0;
+                if (tl === tr && tl === bl && tl === br) continue;
+                var top = 2 * p, left = 2 * p + 1, bottom = 2 * (p + nx), right = 2 * (p + 1) + 1;
+                if (tl === br && tr === bl) {
+                    // Two lines cross this cell. The value at its center decides which corners they cut off.
+                    var center = values[p] + values[p + 1] + values[p + nx] + values[p + nx + 1] > 0;
+                    link(top, center === tl ? right : left);
+                    link(bottom, center === tl ? left : right);
+                }
+                else {
+                    var crossed = [];
+                    if (tl !== tr) crossed.push(top);
+                    if (tr !== br) crossed.push(right);
+                    if (bl !== br) crossed.push(bottom);
+                    if (tl !== bl) crossed.push(left);
+                    link(crossed[0], crossed[1]);
+                }
+            }
+        }
+
+        function pointOn(edge) {
+            var isVertical = edge % 2 === 1, p = (edge - edge % 2) / 2;
+            var i = p % nx, j = (p - i) / nx, a = values[p], b = values[isVertical ? p + nx : p + 1];
+            var t = a / (a - b);  // how far along the edge the value is zero
+            return isVertical ? [i, j + t] : [i + t, j];
+        }
+
+        function trace(edge) {
+            var line = [pointOn(edge)], next;
+            while ((next = links[edge].pop()) !== undefined) {
+                links[next].splice(links[next].indexOf(edge), 1);
+                line.push(pointOn(next));
+                edge = next;
+            }
+            return line;
+        }
+
+        // Trace lines that end at the border of the grid first, starting from an end. Only closed lines remain after that.
+        var lines = [], edges = Object.keys(links).map(Number);
+        edges.forEach(function(edge) {
+            if (links[edge].length === 1) lines.push(trace(edge));
+        });
+        edges.forEach(function(edge) {
+            if (links[edge].length > 0) lines.push(trace(edge));
+        });
+        return lines;
+    }
+
+    /**
      * Returns a human readable string for the provided coordinates.
      */
     function formatCoordinates(λ, φ) {
@@ -339,11 +409,11 @@ var µ = function() {
      *
      * example: "10000/gia/orthographic=-85.00,55.00,400/grid=on"
      * output: {yearsAgo: 10000, layer: "gia", projection: "orthographic", orientation: "-85.00,55.00,400",
-     *          overlay: "on", showGridPoints: true, topology: ...}
+     *          overlay: "on", showIce: false, showGridPoints: true, topology: ...}
      *
      * grammar:
      *     hash   := segment [ "/" segment ... ]
-     *     segment := years | layer | "overlay=off" | projection [ "=" lon "," lat "," scale ] | "grid=on"
+     *     segment := years | layer | "overlay=off" | "ice=on" | projection [ "=" lon "," lat "," scale ] | "grid=on"
      *
      * Every segment is optional and unrecognized segments are ignored, so the result is always a complete
      * configuration. This also keeps older links such as "current/gia/surface/level/orthographic" working.
@@ -361,6 +431,7 @@ var µ = function() {
             projection: DEFAULT_PROJECTION,
             orientation: "",                  // "lon,lat,scale", or "" for the projection's default
             topology: TOPOLOGY,
+            showIce: false,                   // whether the topo layer includes ice sheets
             showGridPoints: false
         };
         coalesce(hash, "").split("/").forEach(function(segment, i) {
@@ -372,6 +443,9 @@ var µ = function() {
             }
             else if (segment === "overlay=off") {
                 result.overlay = "off";
+            }
+            else if (segment === "ice=on") {
+                result.showIce = true;
             }
             else if (segment === "grid=on") {
                 result.showGridPoints = true;
@@ -401,8 +475,9 @@ var µ = function() {
             var attr = this.attributes;
             var proj = [attr.projection, attr.orientation].filter(isTruthy).join("=");
             var overlay = attr.overlay === "off" ? "overlay=off" : "";
+            var ice = attr.showIce ? "ice=on" : "";
             var grid = attr.showGridPoints ? "grid=on" : "";
-            return [String(attr.yearsAgo), attr.layer, overlay, proj, grid].filter(isTruthy).join("/");
+            return [String(attr.yearsAgo), attr.layer, overlay, ice, proj, grid].filter(isTruthy).join("/");
         },
 
         /**
@@ -465,6 +540,7 @@ var µ = function() {
         removeChildren: removeChildren,
         clearCanvas: clearCanvas,
         segmentedColorScale: segmentedColorScale,
+        contour: contour,
         formatCoordinates: formatCoordinates,
         formatScalar: formatScalar,
         loadJson: loadJson,

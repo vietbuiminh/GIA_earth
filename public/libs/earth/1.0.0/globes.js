@@ -183,10 +183,12 @@ var globes = function() {
                     .attr("class", "hemisphere")
                     .datum(d3.geo.graticule().minorStep([0, 90]).majorStep([0, 90]))
                     .attr("d", path);
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "coastline");
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "lakes");
+                foregroundSvg.append("path")
+                    .attr("class", "ice-margin");
                 foregroundSvg.append("use")
                     // .attr("xlink:href", "#sphere")
                     .attr("class", "foreground-sphere");
@@ -267,10 +269,12 @@ var globes = function() {
                     .attr("class", "hemisphere")
                     .datum(d3.geo.graticule().minorStep([0, 90]).majorStep([0, 90]))
                     .attr("d", path);
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "coastline");
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "lakes");
+                foregroundSvg.append("path")
+                    .attr("class", "ice-margin");
                 foregroundSvg.append("use")
                     .attr("xlink:href", "#sphere")
                     .attr("class", "foreground-sphere");
@@ -317,11 +321,14 @@ var globes = function() {
                     .attr("clip-path", "url(#clip)")
                     .datum(d3.geo.graticule())
                     .attr("d", path);
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "coastline")
                     .attr("clip-path", "url(#clip)");
-                mapSvg.append("path")
+                foregroundSvg.append("path")
                     .attr("class", "lakes")
+                    .attr("clip-path", "url(#clip)");
+                foregroundSvg.append("path")
+                    .attr("class", "ice-margin")
                     .attr("clip-path", "url(#clip)");
                 foregroundSvg.append("use")
                     .attr("xlink:href", "#sphere")

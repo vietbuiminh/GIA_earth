@@ -39,6 +39,7 @@
                 <span id="location-value"></span>
                 <span id="location-value-units" class="text-button"></span>
             </p>
+            <p id="location-ice"></p>
         </div>
 
         <p id="earth">
@@ -62,9 +63,14 @@
             </p>
             <p>Overlay | <span
                 class="text-button" id="overlay-gia" title="Relative Sea Level">RSL</span> – <span
-                class="text-button" id="overlay-topo" title="Present day topography">Topo</span> – <span
+                class="text-button" id="overlay-topo" title="Topography and shoreline at the selected time">Topo</span> – <span
                 class="text-button" id="overlay-off" title="Relief only">None</span>
             </p>
+            <p class="topo-mode invisible">Ice | <span
+                class="text-button" id="ice-on" title="Show the ice sheets of the GI-31 ice history">GI-31</span> – <span
+                class="text-button" id="ice-off">None</span> <span id="ice-margin-key">╌ margin</span>
+            </p>
+            <p class="topo-mode invisible">Shoreline | <span id="shoreline-then">selected time</span> – today</p>
             <p>Projection | <span
                 class="proj text-button" id="atlantis" title="Atlantis">A</span> – <span
                 class="proj text-button" id="azimuthal_equidistant" title="Azimuthal Equidistant">AE</span> – <span
@@ -78,6 +84,8 @@
             <p><a href="about.html" class="internal-link">about</a></p>
         </div>
     </div>
+
+    <div id="scale-tip" class="invisible"></div>
 
     <script src="/libs/underscore.js/1.6.0/underscore.js" charset="utf-8"></script>
     <script src="/libs/backbone.js/1.1.0/backbone.js" charset="utf-8"></script>

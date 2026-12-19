@@ -14,7 +14,7 @@
     var MIN_MOVE = 4;                         // slack before a drag operation beings (pixels)
     var MOVE_END_WAIT = 1000;                 // time to wait for a move operation to be considered done (millis)
 
-    var OVERLAY_ALPHA = Math.floor(0.4*255);  // overlay transparency (on scale [0, 255])
+    var SHORELINE_COLOR = [255, 208, 64, 255];  // color of the shoreline at the selected time, as rgba
     var SELECT_TIME_WAIT = 250;               // time to wait for the time slider to settle before loading data (millis)
     var MAX_DRAFT_SAMPLES = 60000;            // number of points to sample per frame while the globe is moving
     var MAX_DRAFT_RESOLUTION = 0.5;           // samples per pixel, along each axis, while the globe is moving
@@ -243,7 +243,8 @@
         report.status("Downloading...");
         log.time("build grid");
         downloadsInProgress++;
-        return products.load(configuration.get("layer"), configuration.get("yearsAgo")).ensure(function() {
+        var attr = configuration.attributes;
+        return products.load(attr.layer, attr.yearsAgo, attr.showIce).ensure(function() {
             downloadsInProgress--;
             log.timeEnd("build grid");
         });
@@ -278,12 +279,11 @@
         var slider = d3.select("#time-slider");
 
         function step(direction, span) {
-            if (configuration.get("layer") !== "gia") return;  // other layers do not vary with time
             var from = selectedYearsAgo !== null ? selectedYearsAgo : configuration.get("yearsAgo");
             selectTime(products.stepSlice(catalog, from, direction, span));
         }
 
-        slider.attr("min", -_.last(catalog).yearsAgo).attr("max", -_.first(catalog).yearsAgo);
+        slider.property("disabled", false).attr("min", -_.last(catalog).yearsAgo).attr("max", -_.first(catalog).yearsAgo);
         slider.on("input", function() {
             selectTime(products.nearestSlice(catalog, -this.value).yearsAgo);
         });
@@ -335,6 +335,11 @@
             }
         }
 
+        function drawIceMargin() {
+            var grid = gridAgent.value(), isVisible = !!grid && !!grid.iceMargin && configuration.get("overlay") !== "off";
+            d3.select(".ice-margin").datum(isVisible ? grid.iceMargin : null).attr("d", path);
+        }
+
         // Redraw the lines and the colors together so they stay aligned, at most once per animation frame. This
         // helps with slow devices that would get overwhelmed by too many redraw events.
         var pendingFrame = null;
@@ -366,11 +371,14 @@
                     coastline.datum(mesh.coastHi);
                     lakes.datum(mesh.lakesHi);
                     drawLocationMark();
+                    drawIceMargin();
                     drawFrame();
                     rendererAgent.trigger("render");
                 }
             });
         dispatch.listenTo(rendererAgent, "mark", drawLocationMark);
+        dispatch.listenTo(gridAgent, "update", drawIceMargin);
+        dispatch.listenTo(configuration, "change:overlay", drawIceMargin);
 
         // Finally, inject the globe model into the input controller. Do it on the next event turn to ensure
         // renderer is fully set up before events start flowing.
@@ -499,8 +507,9 @@
      * @param {Object} canvas the canvas element to draw on.
      * @param {Function?} painter a function(λ, φ, data, i) that writes the color for (λ, φ) into the rgba array data at
      *        index i. If omitted, the canvas is just cleared.
+     * @param {Function?} finish a function(data) to make changes after every sample has been painted.
      */
-    function paint(canvas, painter) {
+    function paint(canvas, painter, finish) {
         µ.clearCanvas(canvas);
         if (!currentSamples || !painter) return;
 
@@ -512,6 +521,9 @@
             if (λ === λ) {  // not NaN, so point is inside the globe
                 painter(λ, coords[i * 2 + 1], data, i * 4);
             }
+        }
+        if (finish) {
+            finish(data);
         }
 
         if (currentSamples.resolution === 1) {
@@ -532,18 +544,52 @@
         paint(d3.select("#relief").node(), relief.painter(isDetailed));
     }
 
-    function overlayPainter(grid) {
-        var interpolate = grid.interpolate, gradient = grid.scale.gradient;
+    /**
+     * @param grid the grid of data to draw.
+     * @param {Float32Array} values receives the value at each sample, except where ice keeps out the sea.
+     * @returns {Function} a painter for use with the paint method.
+     */
+    function overlayPainter(grid, values) {
+        var interpolate = grid.interpolate, gradient = grid.scale.gradient, alpha = Math.floor(grid.opacity * 255);
         return function(λ, φ, data, i) {
             var value = interpolate(λ, φ);
             if (µ.isValue(value)) {
-                var color = gradient(value, OVERLAY_ALPHA);
+                var ice = grid.groundedIce ? grid.groundedIce(λ, φ) : 0;
+                var color = ice > 0 ? grid.iceGradient(ice, alpha) : gradient(value, alpha);
                 data[i    ] = color[0];
                 data[i + 1] = color[1];
                 data[i + 2] = color[2];
                 data[i + 3] = color[3];
+                values[i / 4] = ice > 0 ? NaN : value;  // the edge of the ice is not a shoreline
             }
         };
+    }
+
+    /**
+     * Draws a line where the values change sign from one sample to the next.
+     */
+    function drawShoreline(values, data) {
+        var width = currentSamples.width, height = currentSamples.height;
+
+        function crosses(a, b) {
+            return a <= 0 && b > 0 || a > 0 && b <= 0;  // always false when outside the globe, where values are NaN
+        }
+
+        function mark(i) {
+            data[i * 4    ] = SHORELINE_COLOR[0];
+            data[i * 4 + 1] = SHORELINE_COLOR[1];
+            data[i * 4 + 2] = SHORELINE_COLOR[2];
+            data[i * 4 + 3] = SHORELINE_COLOR[3];
+        }
+
+        for (var y = 0; y < height - 1; y++) {
+            for (var x = 0; x < width - 1; x++) {
+                var i = y * width + x;
+                if (crosses(values[i], values[i + 1]) || crosses(values[i], values[i + width])) {
+                    mark(i);
+                }
+            }
+        }
     }
 
     /**
@@ -551,10 +597,23 @@
      */
     function drawOverlay() {
         var canvas = d3.select("#overlay").node(), grid = gridAgent.value();
-        paint(canvas, grid && configuration.get("overlay") !== "off" ? overlayPainter(grid) : null);
+        var isDetailed = !!currentSamples && currentSamples.resolution === 1;
+
+        if (!grid || !currentSamples || configuration.get("overlay") === "off") {
+            µ.clearCanvas(canvas);
+        }
+        else {
+            var values = new Float32Array(currentSamples.width * currentSamples.height);
+            for (var i = 0; i < values.length; i++) {
+                values[i] = NaN;
+            }
+            // The shoreline would be too coarse while the globe is moving.
+            var finish = grid.hasShoreline && isDetailed ? drawShoreline.bind(null, values) : null;
+            paint(canvas, overlayPainter(grid, values), finish);
+        }
 
         // Grid points are too numerous to draw while the globe is moving.
-        if (grid && configuration.get("showGridPoints") && currentSamples && currentSamples.resolution === 1) {
+        if (grid && isDetailed && configuration.get("showGridPoints")) {
             drawGridPoints(canvas.getContext("2d"), grid, globeAgent.value());
         }
     }
@@ -580,20 +639,43 @@
     function drawScale(grid) {
         var colorBar = d3.select("#scale"), c = µ.clearCanvas(colorBar.node()), g = c.getContext("2d"), n = c.width - 1;
         var scale = grid.scale, bounds = scale.bounds;
+
+        function valueAt(x) {
+            return µ.spread(µ.clamp(Math.floor(x) / n, 0, 1), bounds[0], bounds[1]);
+        }
+
         for (var i = 0; i <= n; i++) {
-            var rgb = scale.gradient(µ.spread(i / n, bounds[0], bounds[1]), 1);
+            var rgb = scale.gradient(valueAt(i), 1);
             g.fillStyle = "rgb(" + rgb[0] + "," + rgb[1] + "," + rgb[2] + ")";
             g.fillRect(i, 0, 1, c.height);
         }
 
-        // Show tooltip on hover.
-        colorBar.on("mousemove", function() {
-            var x = d3.mouse(this)[0];
-            var pct = µ.clamp((Math.round(x) - 2) / (n - 2), 0, 1);
-            var value = µ.spread(pct, bounds[0], bounds[1]);
+        // Show the value of the color under the mouse, or under the finger on touch screens.
+        function showValue() {
             var units = createUnitToggle("#location-value-units", grid).value();
-            colorBar.attr("title", µ.formatScalar(value, units) + " " + units.label);
-        });
+            showScaleTip(µ.formatScalar(valueAt(d3.mouse(this)[0]), units) + " " + units.label, d3.event);
+        }
+        hideScaleTip();  // it may be showing a value of the previous scale
+        colorBar
+            .on("pointerdown", showValue)
+            .on("pointermove", showValue)
+            .on("pointerleave", hideScaleTip)
+            .on("pointercancel", hideScaleTip);
+    }
+
+    /**
+     * Display the text in a popup just above the position of the pointer event, without leaving the window.
+     */
+    function showScaleTip(text, event) {
+        var tip = d3.select("#scale-tip").text(text).classed("invisible", false), node = tip.node();
+        var gap = event.pointerType === "touch" ? 40 : 14;  // fingers cover more than mouse cursors do
+        var x = µ.clamp(event.clientX - node.offsetWidth / 2, 0, window.innerWidth - node.offsetWidth);
+        var y = Math.max(event.clientY - node.offsetHeight - gap, 0);
+        tip.style("left", x + "px").style("top", y + "px");
+    }
+
+    function hideScaleTip() {
+        d3.select("#scale-tip").classed("invisible", true);
     }
 
     function formatYearsAgo(yearsAgo) {
@@ -667,7 +749,7 @@
      * Display the data at the marked location. Allow toggling between the different types of supported units.
      */
     function showLocationDetails() {
-        var grid = gridAgent.value(), coordText = "", valueText = "", unitsText = "";
+        var grid = gridAgent.value(), coordText = "", valueText = "", unitsText = "", iceText = "";
         if (activeLocation) {
             coordText = µ.formatCoordinates(activeLocation[0], activeLocation[1]);
             var value = grid ? grid.interpolate(activeLocation[0], activeLocation[1]) : null;
@@ -675,6 +757,8 @@
                 var unitToggle = createUnitToggle("#location-value-units", grid), units = unitToggle.value();
                 valueText = µ.formatScalar(value, units);
                 unitsText = units.label;
+                var ice = grid.groundedIce ? grid.groundedIce(activeLocation[0], activeLocation[1]) : 0;
+                iceText = ice > 0 ? "under " + µ.formatScalar(ice, units) + " " + units.label + " of ice" : "";
                 d3.select("#location-value-units").on("click", function() {
                     unitToggle.next();
                     showLocationDetails();
@@ -685,6 +769,7 @@
         d3.select("#location-close").classed("invisible", !activeLocation);
         d3.select("#location-value").text(valueText);
         d3.select("#location-value-units").text(unitsText);
+        d3.select("#location-ice").text(iceText);
     }
 
     function clearLocation() {
@@ -772,12 +857,12 @@
             globeAgent.submit(buildGlobe, attr);
         });
 
-        gridAgent.listenTo(configuration, "change:layer change:yearsAgo", function() {
+        gridAgent.listenTo(configuration, "change:layer change:yearsAgo change:showIce", function() {
             gridAgent.submit(buildGrid);
         });
         gridAgent.on("submit", function() {
             if (selectedYearsAgo === null) {
-                showTime(configuration.get("layer") === "gia" ? configuration.get("yearsAgo") : 0);
+                showTime(configuration.get("yearsAgo"));
             }
         });
         gridAgent.on("update", function(grid) {
@@ -821,8 +906,8 @@
 
         products.giaCatalog.then(initTimeControl).otherwise(log.error);
         configuration.on("change:layer", function(context, layer) {
-            d3.select("#time-slider").property("disabled", layer !== "gia");
-            d3.selectAll(".time-button").classed("disabled", layer !== "gia");
+            d3.select("#display").classed("topo", layer === "topo");
+            d3.selectAll(".topo-mode").classed("invisible", layer !== "topo");
         });
 
         d3.select("#option-show-grid").on("click", function() {
@@ -837,6 +922,8 @@
             bindButtonToConfiguration("#overlay-" + layer, {layer: layer, overlay: "on"});
         });
         bindButtonToConfiguration("#overlay-off", {overlay: "off"});
+        bindButtonToConfiguration("#ice-on", {showIce: true});
+        bindButtonToConfiguration("#ice-off", {showIce: false});
 
         // Add handlers for all projection buttons.
         globes.keys().forEach(function(p) {

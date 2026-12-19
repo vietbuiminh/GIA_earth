@@ -88,6 +88,20 @@
             deepEqual(f(2, 4), [0, 0, 0, 4]);
         });
 
+        test("contour", function() {
+            deepEqual(µ.contour(3, 2, [-1, -1, -1, -1, -1, -1]), []);
+            deepEqual(µ.contour(2, 2, [-1, -1, 3, 3]), [[[0, 0.25], [1, 0.25]]], "open line, from edge to edge");
+
+            var closed = µ.contour(3, 3, [-1, -1, -1, -1, 1, -1, -1, -1, -1]);
+            equal(closed.length, 1);
+            equal(closed[0].length, 5);
+            deepEqual(closed[0][0], closed[0][4]);
+            deepEqual(_.sortBy(closed[0].slice(1), String), [[0.5, 1], [1, 0.5], [1, 1.5], [1.5, 1]]);
+
+            equal(µ.contour(2, 2, [1, -1, -1, 1]).length, 2, "two lines through one cell");
+            equal(µ.contour(5, 3, [-1, -1, -1, -1, -1, -1, 1, -1, 1, -1, -1, -1, -1, -1, -1]).length, 2);
+        });
+
         test("formatScalar", function() {
             var cm = {conversion: function(x) { return x * 100; }, precision: 1};
             equal(µ.formatScalar(0.123, cm), "12.3");
@@ -113,6 +127,7 @@
                 projection: "orthographic",
                 orientation: "",
                 topology: TOPOLOGY,
+                showIce: false,
                 showGridPoints: false
             }, x);
         }
@@ -128,6 +143,7 @@
             deepEqual(parse("250/gia/b="), args({yearsAgo: 250, projection: "b"}));
             deepEqual(parse("250/gia/a=1/b=2"), args({yearsAgo: 250, projection: "b", orientation: "2"}));
             deepEqual(parse("250/gia/a=abc"), args({yearsAgo: 250}));
+            deepEqual(parse("250/topo/ice=on/a"), args({yearsAgo: 250, layer: "topo", projection: "a", showIce: true}));
             deepEqual(parse("250/gia/overlay=off/a=1/grid=on"),
                 args({yearsAgo: 250, overlay: "off", projection: "a", orientation: "1", showGridPoints: true}));
         });
@@ -150,7 +166,7 @@
             [
                 "10000/gia/orthographic",
                 "0/gia/orthographic=-85.00,55.00,400",
-                "250/topo/overlay=off/a=1,2,3/grid=on"
+                "250/topo/overlay=off/ice=on/a=1,2,3/grid=on"
             ].forEach(function(hash) {
                 var config = µ.buildConfiguration(projections, layers);
                 config.set(parse(hash));
